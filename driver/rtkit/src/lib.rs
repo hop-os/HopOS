@@ -110,6 +110,8 @@ pub const EP_APP: u8 = 0x20;
 
 /// Het aantal systeem-endpoints waar we buffers voor bijhouden.
 const SYS_EPS: usize = EP_OSLOG as usize + 1;
+/// Zoveel berichten van een vorig gesprek mogen vóór de HELLO komen.
+const HELLO_BACKLOG: u32 = 64;
 
 // Berichttypes op het management-endpoint (m1n1 `src/rtkit.c`).
 const MSG_HELLO: u8 = 1;
@@ -744,9 +746,23 @@ impl Rtkit {
         self.cpu().control.update(|c| c | CPU_START);
         self.post(EP_MGMT, typed(MSG_IOP_PWR_STATE) | u64::from(POWER_INIT))?;
 
-        let (ep, msg) = self.recv(Wait::Hello)?;
-        if ep != EP_MGMT || kind(msg) != MSG_HELLO {
-            return Err(self.unexpected(Wait::Hello, ep, msg));
+        // Een coprocessor die nog in een gesprek zat (de M6 na een warme
+        // flip, 29-11: eerst "type 0x5 on endpoint 0x2", een syslogregel)
+        // stuurt eerst wat er nog in de rij stond. Dat beantwoorden we
+        // zoals altijd (een syslogregel wil zijn echo), tot de HELLO komt;
+        // de termijn van `recv` loopt per bericht, dus hooguit zoveel
+        // berichten.
+        let mut msg = 0;
+        for left in (0..HELLO_BACKLOG).rev() {
+            let (ep, m) = self.recv(Wait::Hello)?;
+            if ep == EP_MGMT && kind(m) == MSG_HELLO {
+                msg = m;
+                break;
+            }
+            if ep == EP_MGMT || left == 0 {
+                return Err(self.unexpected(Wait::Hello, ep, m));
+            }
+            self.handle(ep, m, app)?;
         }
         let min = (msg & 0xffff) as u16;
         let max = ((msg >> 16) & 0xffff) as u16;

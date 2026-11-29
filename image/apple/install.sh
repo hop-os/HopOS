@@ -201,7 +201,7 @@ else
 rule "1. Shrinking macOS to ${KEEP_GB} GB"
 say "This keeps every file macOS has; it only gives back space it is not using."
 printf "Type yes to continue: "
-read answer
+read answer </dev/tty || read answer
 [ "$answer" = "yes" ] || { say "Stopped. Nothing was changed."; exit 1; }
 
 if ! diskutil apfs resizeContainer "$STORE" "${KEEP_GB}g"; then
@@ -225,7 +225,7 @@ rule "2. Installing HopOS as the boot object"
 say "After this, powering on this Mac starts HopOS instead of macOS."
 say "Recovery is untouched and always reachable: hold the power button."
 printf "Type yes to continue: "
-read answer
+read answer </dev/tty || read answer
 [ "$answer" = "yes" ] || { say "Stopped. The disk was resized, nothing was installed."; exit 1; }
 
 # Clear whatever is registered now, then install fresh. Two reasons. Repeated

@@ -26,8 +26,14 @@ import time
 p = argparse.ArgumentParser()
 p.add_argument("bundle")
 p.add_argument("--dev", default=None)
-p.add_argument("--chunk", type=int, default=512)
-p.add_argument("--gap", type=float, default=0.0005)
+p.add_argument("--chunk", type=int, default=64)
+p.add_argument("--gap", type=float, default=0.0)
+# De kop: de kern peilt buiten een zending elke 20 ms, en de RX-FIFO van de
+# dockchannel houdt ~12 bytes vast (de M6, 29-11: van "PING0-abcdefgh\n"
+# kwamen er 12 aan). Dus de kop in stukjes van 8 met 30 ms ertussen; na de
+# kop leest de kern in een strakke lus.
+p.add_argument("--head-chunk", type=int, default=8)
+p.add_argument("--head-gap", type=float, default=0.03)
 a = p.parse_args()
 
 data = open(a.bundle, "rb").read()
@@ -44,8 +50,10 @@ except termios.error:
     pass
 head = f"\nHOPFLIP1 {len(data):x} {sha}\n".encode()
 print(f"debugflip: {a.bundle} {len(data)} bytes sha256 {sha[:16]}... -> {dev}", file=sys.stderr)
-os.write(fd, head)
-time.sleep(0.05)
+for i in range(0, len(head), a.head_chunk):
+    os.write(fd, head[i:i + a.head_chunk])
+    time.sleep(a.head_gap)
+time.sleep(0.3)
 t0 = time.time()
 sent = 0
 while sent < len(data):
@@ -55,6 +63,12 @@ while sent < len(data):
         time.sleep(a.gap)
     if sent % (256 << 10) < a.chunk:
         print(f"debugflip: {sent >> 10} KiB", file=sys.stderr)
+# Opvulling: de laatste bytes van een zending bleven op de M6 (29-11) in een
+# buffer van de kis-kant hangen ("quiet after 1331108 of 1331112"); een paar
+# regeleinden erachter duwen ze erdoor, en de kern leest ze als lege regels.
+for _ in range(8):
+    os.write(fd, b"\n" * 8)
+    time.sleep(0.03)
 dt = time.time() - t0
 print(f"debugflip: sent {sent} bytes in {dt:.1f} s ({sent / 1024 / max(dt, 1e-3):.0f} KiB/s); see the console for HOPOS_DEBUGFLIP_*", file=sys.stderr)
 os.close(fd)

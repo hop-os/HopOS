@@ -171,6 +171,14 @@ pub(crate) fn probe() -> Option<Disk> {
             println!("disk: none found on this board, file calls refused HOPOS_DISK_NONE");
             None
         }
+        // In debugflip-modus (bring-up, `hopos.debugflip=1`) zoals de NIC
+        // (main.rs `must_net`): de node blijft staan en neemt de volgende
+        // flip aan. Op de M6 (29-11) kostte elke FATAL een herstart, en na
+        // een paar daarvan startte iBoot het image niet meer.
+        Err(e) if crate::BOARD.boot_param("hopos.debugflip") == "1" => {
+            println!("disk: {e}; debugflip mode, the node stays up without a disk HOPOS_DISK_FAIL");
+            None
+        }
         Err(e) => cpu::fatal!("disk: {e}"),
     }
 }

@@ -347,6 +347,7 @@ pub fn init(force: &str) -> Result<&'static str, Why> {
     // 3. De PHY: twee klokken, dan uit reset. Op een chip zonder bewezen
     // recept (de M6) eerst een meting en dan de kandidaten na elkaar.
     let phy = if r.probe {
+        survey_windows(&t, &chain, nregs);
         probe_phy(phy_blk, phy, phy_cmn, rc)?
     } else {
         phy_clocks(phy)?;
@@ -415,6 +416,62 @@ fn bridge_name(p: usize) -> &'static str {
         "pci-bridge7",
     ];
     NAMES.get(p).copied().unwrap_or("")
+}
+
+/// Een kaart van elk reg-venster van de apcie, alleen gewaakte reads
+/// (`HOPOS_APCIE_MAP`): per venster de woorden die leesbaar en niet nul
+/// zijn, met een stap die bij de maat past (een klein venster per woord,
+/// een groot per 4 KiB). Ronde 7 van de M6 (29-11): +0x20000 leeft maar
+/// neemt CLK0REQ niet aan; waar zit de klokaanvraag dan?
+fn survey_windows(t: &Adt<'_>, chain: &fw::adt::Chain, nregs: usize) {
+    let g = cpu::vectors::guarded_read32;
+    for i in 1..nregs.min(12) {
+        let Some((base, size)) = t.reg_at(chain, i) else {
+            continue;
+        };
+        let step: u64 = if size <= 0x4000 { 4 } else { 0x1000 };
+        let mut line = [(0u64, 0u32); 6];
+        let (mut n, mut aborts, mut zeros) = (0usize, 0u32, 0u32);
+        let mut off = 0;
+        while off < size.min(0x80_0000) {
+            match g(base + off) {
+                None => aborts += 1,
+                Some(0) => zeros += 1,
+                Some(v) => {
+                    if let Some(slot) = line.get_mut(n) {
+                        *slot = (off, v);
+                    }
+                    n += 1;
+                    if n == line.len() {
+                        println!(
+                            "apcie: map: reg[{i}] {base:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} HOPOS_APCIE_MAP",
+                            line[0].0,
+                            line[0].1,
+                            line[1].0,
+                            line[1].1,
+                            line[2].0,
+                            line[2].1,
+                            line[3].0,
+                            line[3].1,
+                            line[4].0,
+                            line[4].1,
+                            line[5].0,
+                            line[5].1
+                        );
+                        n = 0;
+                    }
+                }
+            }
+            off += step;
+        }
+        for (o, v) in line.iter().take(n) {
+            println!("apcie: map: reg[{i}] {base:#x} +{o:#x}={v:#x} HOPOS_APCIE_MAP");
+        }
+        println!(
+            "apcie: map: reg[{i}] {base:#x}+{size:#x} step {step:#x}: {aborts} abort(s), {zeros} zero(s) HOPOS_APCIE_MAP"
+        );
+    }
+    crate::serror_check("apcie map");
 }
 
 /// De PHY-klokken op een chip zonder bewezen recept (de M6, 29-11). Ronde 5:

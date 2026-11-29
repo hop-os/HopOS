@@ -73,8 +73,18 @@ async fn run(exec: &'static Executor) {
         "debugflip: listening on the console for HOPFLIP1 <len> <sha256> (image/apple/debugflip.py) HOPOS_DEBUGFLIP_UP"
     );
     let mut line: Vec<u8> = Vec::new();
+    // Wat er binnenkwam, voor de regel om de paar seconden: de M6 (29-11)
+    // kreeg 1,3 MB van de laptop en de kern meldde niets; ziet de kern
+    // überhaupt bytes, en welke?
+    let (mut total, mut reported) = (0u64, 0u64);
+    let mut first = [0u8; 16];
+    let mut since = cpu::idle::now();
     loop {
         while let Some(c) = BOARD.console_read() {
+            if let Some(slot) = usize::try_from(total).ok().and_then(|i| first.get_mut(i)) {
+                *slot = c;
+            }
+            total += 1;
             if c == b'\n' || c == b'\r' {
                 if let Some((len, sha)) = header(&line) {
                     receive(len, &sha);
@@ -85,6 +95,17 @@ async fn run(exec: &'static Executor) {
             } else {
                 line.clear();
             }
+        }
+        let now = cpu::idle::now();
+        if total != reported && now.saturating_sub(since) > 2_000_000_000 {
+            println!(
+                "debugflip: {total} byte(s) received so far, the first {:02x?} HOPOS_DEBUGFLIP_RX",
+                first
+                    .get(..usize::try_from(total.min(16)).unwrap_or(0))
+                    .unwrap_or_default()
+            );
+            reported = total;
+            since = now;
         }
         exec.after(IDLE).await;
     }

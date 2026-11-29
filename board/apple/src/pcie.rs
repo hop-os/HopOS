@@ -145,6 +145,9 @@ pub struct Recipe {
     /// PMGR-domeinen op naam, ouders eerst, naast `clock-gates` (de M6: die
     /// lijst is leeg, de domeinen heten `APCIE_*`).
     power: &'static [&'static str],
+    /// Meten en kandidaten proberen bij de PHY-klokken ([`probe_phy`]): een
+    /// recept dat nog op geen ijzer bewezen is.
+    probe: bool,
 }
 
 /// De M4 (`apcie,t8132`).
@@ -158,6 +161,7 @@ pub const T8132: Recipe = Recipe {
     gen4_clear: false,
     phy_run: 0x200,
     power: &[],
+    probe: false,
 };
 
 /// De M5 (`apcie,t8142`, m1n1 PR #747).
@@ -171,6 +175,7 @@ pub const T8142: Recipe = Recipe {
     gen4_clear: true,
     phy_run: 1 << 27,
     power: &[],
+    probe: false,
 };
 
 /// De M6 (`apcie,t8152`): m1n1 heeft er nog geen (27-11). De ADT van 29-11
@@ -187,6 +192,7 @@ pub const T8152: Recipe = Recipe {
     name: "t8152",
     shared_regs: 10,
     power: &["APCIE_GP_AUS5", "APCIE_ST0_AUS5"],
+    probe: true,
     ..T8142
 };
 
@@ -338,8 +344,14 @@ pub fn init(force: &str) -> Result<&'static str, Why> {
         return Err("apcie: reference clock not available");
     }
 
-    // 3. De PHY: twee klokken, dan uit reset.
-    phy_clocks(phy)?;
+    // 3. De PHY: twee klokken, dan uit reset. Op een chip zonder bewezen
+    // recept (de M6) eerst een meting en dan de kandidaten na elkaar.
+    let phy = if r.probe {
+        probe_phy(phy_blk, phy, phy_cmn, rc)?
+    } else {
+        phy_clocks(phy)?;
+        phy
+    };
     rmw(phy + PHY_CTRL, PHY_RESET_T8132, 0);
     dev::delay(now, MS);
     rmw(phy + 4, 0, 0x01);
@@ -403,6 +415,49 @@ fn bridge_name(p: usize) -> &'static str {
         "pci-bridge7",
     ];
     NAMES.get(p).copied().unwrap_or("")
+}
+
+/// De PHY-klokken op een chip zonder bewezen recept (de M6, 29-11: CLK0
+/// kwam op reg[2] + 0x20000 niet binnen 50 ms, met de APCIE-domeinen aan en
+/// de referentieklok op 100 MHz). Eerst de stand van alles wat ertoe doet,
+/// dan per kandidaat (de M5-indeling, de M4-indeling, het blok zelf) de
+/// aanvraag met 500 ms en een SError-toets, elk met een regel
+/// (`HOPOS_APCIE_PROBE`). Geeft de PHY die bevestigde.
+fn probe_phy(blk: u64, first: u64, cmn: u64, rc: u64) -> Result<u64, Why> {
+    let rd = |a: u64| dev::read32(Pa(a));
+    println!(
+        "apcie: probe: blk {blk:#x} [0]={:#x} [4]={:#x} [8]={:#x} cmn {cmn:#x} [0]={:#x} [8]={:#x} rc [50]={:#x} [54]={:#x} [58]={:#x} HOPOS_APCIE_PROBE",
+        rd(blk),
+        rd(blk + 4),
+        rd(blk + 8),
+        rd(cmn),
+        rd(cmn + 8),
+        rd(rc + 0x50),
+        rd(rc + 0x54),
+        rd(rc + 0x58)
+    );
+    crate::serror_check("apcie probe: reading the PHY blocks");
+    for cand in [first, blk + 0x8000, blk] {
+        let before = rd(cand + PHY_CTRL);
+        rmw(cand + PHY_CTRL, 0, PHY_CLK0REQ);
+        let ack0 = poll(cand + PHY_CTRL, PHY_CLK0ACK, PHY_CLK0ACK, 500 * MS);
+        let mid = rd(cand + PHY_CTRL);
+        let ack1 = ack0 && {
+            rmw(cand + PHY_CTRL, 0, PHY_CLK1REQ);
+            poll(cand + PHY_CTRL, PHY_CLK1ACK, PHY_CLK1ACK, 500 * MS)
+        };
+        let serr = crate::serror_check("apcie probe: a PHY clock request");
+        println!(
+            "apcie: probe: phy {cand:#x} CTRL {before:#x} -> {mid:#x} -> {:#x}, clk0 {ack0} clk1 {ack1}, serror {serr} HOPOS_APCIE_PROBE",
+            rd(cand + PHY_CTRL)
+        );
+        if ack0 && ack1 {
+            return Ok(cand);
+        }
+        // De aanvraag terugnemen voor de volgende kandidaat.
+        rmw(cand + PHY_CTRL, PHY_CLK0REQ | PHY_CLK1REQ, 0);
+    }
+    Err("apcie: no PHY candidate acknowledged its clocks (see the probe lines)")
 }
 
 /// Vraagt de twee PHY-klokken aan en wacht op elke bevestiging.

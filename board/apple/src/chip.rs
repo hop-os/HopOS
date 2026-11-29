@@ -66,6 +66,11 @@ pub struct Eth {
     /// wordt niet aangeraakt. `None` = de DART-streams zelf in bypass
     /// zetten en de RID aan stream 0 (de M4, `dart,t8110`).
     pub bypass_sid: Option<u32>,
+    /// Een SID die de DART echt vertaalt, met een identity-map van de
+    /// DMA-regio van de NIC (wint van `bypass_sid`). De M6: de DART van
+    /// apcie2 neemt geen bypass aan (de bits blijven niet staan) en SID 16 is
+    /// van de radio; aurora's Linux zet de ethernet op SID 1 met vertaling.
+    pub iommu_sid: Option<u32>,
 }
 
 /// De Mac mini M4: alles GEMETEN 28-08 tot 19-09 (pcie.rs, console.rs).
@@ -90,6 +95,7 @@ pub const CHIP: Chip = Chip {
         dart: 0x4_9200_0000,
         gpio: 0x3_9a00_0000,
         bypass_sid: None,
+        iommu_sid: None,
     }),
 };
 
@@ -129,6 +135,7 @@ pub const CHIP: Chip = Chip {
         dart: 0x3_8a00_0000,
         gpio: 0x3_1a00_0000,
         bypass_sid: Some(16),
+        iommu_sid: Some(1),
     }),
 };
 

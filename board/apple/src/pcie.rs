@@ -897,6 +897,82 @@ fn dart_bypass(e: &Eth) {
 // 32 streams). iBoot laat ze op de M6 uit (aura `j873.c` toetst 0xc00 == 0).
 const DART_ENABLE_STREAMS: u64 = 0xc00;
 
+// De paginatabellen van de t8110-DART (Linux `io-pgtable-dart.c`, APPLE_DART2,
+// en `apple-dart.c` t8110): 16 KiB pagina's, 2048 entries per tabel, drie
+// niveaus voor een adres van meer dan 36 bits (TCR_FOUR_LEVEL).
+const DART_PARAMS3: u64 = 0x08;
+const DART_TTBR: u64 = 0x1400;
+const DART_TTBR_VALID: u32 = 1 << 0;
+const DART_TCR_TRANSLATE: u32 = 1 << 0;
+const DART_TCR_FOUR_LEVEL: u32 = 1 << 3;
+const DART_PTE_VALID: u64 = 1 << 0;
+/// SUBPAGE_END (51:40) = 0xfff: de hele pagina.
+const DART_PTE_SUBPAGE_ALL: u64 = 0xfff << 40;
+/// PADDR_MASK = GENMASK(37, 10) na een schuif van 4.
+const DART_PTE_ADDR: u64 = ((1 << 38) - 1) & !((1 << 10) - 1);
+const DART_PAGE: u64 = 16 << 10;
+
+/// Een PTE (tabel of blad) voor `pa` (16 KiB-gealigneerd).
+const fn dart_pte(pa: u64, leaf: bool) -> u64 {
+    let base = ((pa >> 4) & DART_PTE_ADDR) | DART_PTE_VALID;
+    if leaf {
+        base | DART_PTE_SUBPAGE_ALL
+    } else {
+        base
+    }
+}
+
+/// SID `sid` van de DART vertaalt, met een identity-map van de DMA-regio
+/// van de NIC (IOVA == PA, zodat de driver blijft zoals hij is). De drie
+/// tabellen (L1, L2, L3) liggen in de laatste 64 KiB van die regio, die
+/// Normal-NC is: de DART ziet ze zonder cache-onderhoud. De regio moet in
+/// één L3-tabel passen (32 MiB, gealigneerd).
+fn dart_identity(e: &Eth, sid: u32) -> Result<(), Why> {
+    let (base, size) = (crate::NET_DMA.base.0, crate::NET_DMA.size);
+    let span = 2048 * DART_PAGE;
+    if base % span + size > span || size < 0x10_0000 {
+        return Err("apcie: the NIC's DMA region does not fit one DART L3 table");
+    }
+    let tables = base + size - 0x1_0000;
+    let (l1, l2, l3) = (tables, tables + DART_PAGE, tables + 2 * DART_PAGE);
+    for a in (tables..tables + 3 * DART_PAGE).step_by(8) {
+        dev::write64(Pa(a), 0);
+    }
+    let idx = |shift: u32| (base >> shift) & 0x7ff;
+    dev::write64(Pa(l1 + 8 * idx(36)), dart_pte(l2, false));
+    dev::write64(Pa(l2 + 8 * idx(25)), dart_pte(l3, false));
+    // De tabellen zelf niet: wat de NIC adresseert, is de rest van de regio.
+    let pages = (tables - base) / DART_PAGE;
+    for p in 0..pages {
+        let pa = base + p * DART_PAGE;
+        dev::write64(Pa(l3 + 8 * idx(14).wrapping_add(p)), dart_pte(pa, true));
+    }
+    dev::mb();
+    let g = cpu::vectors::guarded_read32;
+    let params3 = g(e.dart + DART_PARAMS3).unwrap_or(0);
+    let va_bits = (params3 >> 16) & 0x3f;
+    let tcr_a = e.dart + DART_TCR + 4 * u64::from(sid);
+    let ttbr_a = e.dart + DART_TTBR + 4 * u64::from(sid);
+    let en = e.dart + DART_ENABLE_STREAMS + 4 * u64::from(sid / 32);
+    let ttbr = DART_TTBR_VALID | (((l1 >> 14) as u32) << 2);
+    dev::write32(Pa(ttbr_a), ttbr);
+    dev::write32(Pa(tcr_a), DART_TCR_TRANSLATE | DART_TCR_FOUR_LEVEL);
+    dev::write32(Pa(en), g(en).unwrap_or(0) | (1 << (sid % 32)));
+    dev::mb();
+    println!(
+        "apcie: dart {:#x} sid {sid}: identity map {base:#x}+{:#x} ({pages} pages), tables at {l1:#x}, va {va_bits} bits, ttbr {:?} tcr {:?} streams {:?} HOPOS_APCIE_DART",
+        e.dart,
+        tables - base,
+        g(ttbr_a),
+        g(tcr_a),
+        g(en)
+    );
+    if va_bits != 0 && (base + size) >> va_bits != 0 {
+        return Err("apcie: the DART's VA is too narrow for an identity map at 1 TiB");
+    }
+    Ok(())
+}
+
 /// Eén stream van de DART aan, in bypass (DART en DAPF), voor een SID die
 /// de ADT als bypass noemt (`bypass-16` op `dart-apcie2` van de M6, `sid` =
 /// 16 17 18). Met de stand ervoor en erna (`HOPOS_APCIE_DART`).
@@ -979,7 +1055,7 @@ fn format_hex(off: u64, v: u32) -> [u8; 24] {
 /// Koppelt RID `bdf` aan DART-stream 0 op plek `idx`.
 fn map_rid(e: &Eth, idx: u64, bdf: Bdf) {
     // Linux `apple_pcie_enable_device`: VALID | (sid << 16) | rid.
-    let sid = e.bypass_sid.unwrap_or(0) & 0x7fff;
+    let sid = e.iommu_sid.or(e.bypass_sid).unwrap_or(0) & 0x7fff;
     let v = RID2SID_VALID
         | (sid << 16)
         | (u32::from(bdf.bus) << 8)
@@ -1016,9 +1092,10 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
     link_up(500 * MS)?;
     let t = eth()?;
     let (mmio, mmio_size, bus_n) = (t.mmio, t.mmio_size, t.port);
-    match t.bypass_sid {
-        None => dart_bypass(t),
-        Some(sid) => dart_stream_bypass(t, sid),
+    match (t.iommu_sid, t.bypass_sid) {
+        (Some(sid), _) => dart_identity(t, sid)?,
+        (None, None) => dart_bypass(t),
+        (None, Some(sid)) => dart_stream_bypass(t, sid),
     }
     let e = ecam(t);
     let br = Bdf::new(0, t.port, 0).ok_or("bad bridge address")?;
@@ -1061,6 +1138,9 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
         return Err("no memory BAR on the endpoint");
     }
     map_rid(t, 0, f.bdf);
+    if t.iommu_sid.is_some() {
+        dart_report();
+    }
     f.enable(&e);
     // De brug: memory-decode en bus-master.
     e.write32(br, 0x04, e.read32(br, 0x04) | 0x6);
@@ -1216,6 +1296,20 @@ mod tests {
         );
         assert_eq!((T8132.phy_off, T8132.phy_run), (0x8000, 0x200));
         assert_eq!((T8132.refclk_wait, T8132.gen4_clear), (false, false));
+    }
+
+    #[test]
+    fn dart_ptes_like_linux() {
+        // io-pgtable-dart APPLE_DART2: (pa >> 4) & GENMASK(37, 10), VALID,
+        // en voor een blad SUBPAGE_END = 0xfff.
+        let pa = 0x101_1000_4000u64;
+        assert_eq!(dart_pte(pa, false), ((pa >> 4) & DART_PTE_ADDR) | 1);
+        assert_eq!(dart_pte(pa, true) >> 40, 0xfff);
+        assert_eq!(dart_pte(pa, true) & 1, 1);
+        assert_eq!(DART_PTE_ADDR, 0x3f_ffff_fc00);
+        // De NIC-regio van de M6 (0x101_1000_0000) zit in L1 16, L2 0x88.
+        assert_eq!((0x101_1000_0000u64 >> 36) & 0x7ff, 0x10);
+        assert_eq!((0x101_1000_0000u64 >> 25) & 0x7ff, 0x88);
     }
 
     #[test]

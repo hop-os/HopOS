@@ -142,6 +142,9 @@ pub struct Recipe {
     /// Wat de PHY_CTRL na de klok krijgt (0x200 op de T8122-tak, bit 27 op
     /// de M5: `APCIECoreRCGen4::_apcieGPInit`).
     phy_run: u32,
+    /// PMGR-domeinen op naam, ouders eerst, naast `clock-gates` (de M6: die
+    /// lijst is leeg, de domeinen heten `APCIE_*`).
+    power: &'static [&'static str],
 }
 
 /// De M4 (`apcie,t8132`).
@@ -154,6 +157,7 @@ pub const T8132: Recipe = Recipe {
     refclk_wait: false,
     gen4_clear: false,
     phy_run: 0x200,
+    power: &[],
 };
 
 /// De M5 (`apcie,t8142`, m1n1 PR #747).
@@ -166,15 +170,23 @@ pub const T8142: Recipe = Recipe {
     refclk_wait: true,
     gen4_clear: true,
     phy_run: 1 << 27,
+    power: &[],
 };
 
 /// De M6 (`apcie,t8152`): m1n1 heeft er nog geen (27-11). De ADT van 29-11
 /// legt hem naast de M5: dezelfde gedeelde vensters (RC, PHY, PHY-PHY op
 /// reg[2] + 0x20000, PHY-IP, AXI2AF) plus twee, dus 10 gedeeld en 6 per
 /// poort. De stappen zijn die van de M5; ONGETOETST op ijzer.
+///
+/// Stroom: `clock-gates` en `power-gates` van de apcie zijn leeg (ADT
+/// 29-11), de domeinen staan in de PMGR als boom met twee bladeren:
+/// APCIE_GP_AUS5 en APCIE_ST0_AUS5, met daarboven APCIE_AON_*, APCIE_PHY_SW,
+/// APCIE_SYS_GP/ST0 en APCIE_GP/ST0 (de OCLA's zijn debug en blijven uit).
+/// De bladeren aan, ouders eerst, zet de hele keten aan.
 pub const T8152: Recipe = Recipe {
     name: "t8152",
     shared_regs: 10,
+    power: &["APCIE_GP_AUS5", "APCIE_ST0_AUS5"],
     ..T8142
 };
 
@@ -296,8 +308,19 @@ pub fn init(force: &str) -> Result<&'static str, Why> {
     ));
 
     // 1. Stroom. Zonder dit antwoordt geen register hieronder.
-    let gates = Pmgr::open(t).map_or(0, |p| p.power_on(node));
-    step(format_args!("apcie: {gates} power gate(s) enabled"));
+    let pm = Pmgr::open(t);
+    if pm.is_none() {
+        step(format_args!(
+            "apcie: no PMGR table (ps-regs/ps-groups and devices)"
+        ));
+    }
+    let gates = pm.as_ref().map_or(0, |p| p.power_on(node));
+    let named = pm.as_ref().map_or(0, |p| p.power_on_named(r.power));
+    step(format_args!(
+        "apcie: {gates} power gate(s) enabled, {named} of {} named domain(s) {:?}",
+        r.power.len(),
+        r.power
+    ));
     let mut tuned = 0;
     let mut apply = |n: Node, prop: &str, base: u64| {
         let c = pmgr::tunables(&t, n, prop, base);

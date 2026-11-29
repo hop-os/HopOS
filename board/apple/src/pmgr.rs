@@ -11,8 +11,11 @@
 //! `clock-gates`-lijst met device-ID's; `/arm-io/pmgr` heeft een
 //! `devices`-tabel die elk ID vertaalt naar (registerbank, offset, ouders);
 //! en `ps-regs` zegt waar die banken liggen. t8132 gebruikt ps-regs met
-//! u16-ID's (GEMETEN 29-08: de boot meldde "ps-regs, u16 ids"); m1n1's
-//! `ps-groups` en u8-ID's van andere generaties staan hier niet.
+//! u16-ID's (GEMETEN 29-08: de boot meldde "ps-regs, u16 ids"). De M6
+//! (t8152) heeft geen `ps-regs` maar `ps-groups` (m1n1 `pmgr_init`, commit
+//! 23077748): dan wijst een record met een groep en een offset van 24 bits
+//! (bytes 16..20) in plaats van een bank-index en een offset in achtvouden.
+//! u8-ID's van andere generaties staan hier niet.
 
 use cpu::idle::now;
 use dev::Pa;
@@ -35,6 +38,8 @@ const OFF_FLAGS: usize = 0;
 const OFF_PARENTS: usize = 4;
 const OFF_ADDR: usize = 10;
 const OFF_PSIDX: usize = 11;
+/// `group_and_offset` (m1n1): offset in bits 23:0, groep in 31:24.
+const OFF_GROUP: usize = 16;
 const OFF_ID: usize = 26;
 const OFF_NAME: usize = 32;
 /// m1n1 `PMGR_DIE_OFFSET`.
@@ -61,6 +66,8 @@ pub(crate) struct Pmgr<'a> {
     chain: Chain,
     ps: &'a [u8],
     devs: &'a [u8],
+    /// `ps-groups` in plaats van `ps-regs`.
+    groups: bool,
 }
 
 impl<'a> Pmgr<'a> {
@@ -68,9 +75,19 @@ impl<'a> Pmgr<'a> {
     pub(crate) fn open(t: Adt<'a>) -> Option<Self> {
         let chain = t.trace(crate::fwinfo::pmgr_path())?;
         let n = chain.node();
-        let ps = t.prop(n, "ps-regs").filter(|p| !p.is_empty())?;
+        let regs = t.prop(n, "ps-regs").filter(|p| !p.is_empty());
+        let (ps, groups) = match regs {
+            Some(p) => (p, false),
+            None => (t.prop(n, "ps-groups").filter(|p| !p.is_empty())?, true),
+        };
         let devs = t.prop(n, "devices").filter(|d| d.len() >= 2 * REC)?;
-        Some(Self { t, chain, ps, devs })
+        Some(Self {
+            t,
+            chain,
+            ps,
+            devs,
+            groups,
+        })
     }
 
     fn rec(&self, i: usize) -> Option<&'a [u8]> {
@@ -91,8 +108,30 @@ impl<'a> Pmgr<'a> {
 
     /// Het statusregister van een record op een die.
     fn addr(&self, die: u64, r: &[u8]) -> Option<u64> {
-        let bank = self.psreg(usize::from(*r.get(OFF_PSIDX)?))?;
-        Some(bank + die * DIE_STEP + (u64::from(*r.get(OFF_ADDR)?) << 3))
+        let (idx, off) = if self.groups {
+            group_and_offset(le32(r, OFF_GROUP))
+        } else {
+            (
+                usize::from(*r.get(OFF_PSIDX)?),
+                u64::from(*r.get(OFF_ADDR)?) << 3,
+            )
+        };
+        Some(self.psreg(idx)? + die * DIE_STEP + off)
+    }
+
+    /// Zet de devices met deze namen aan, ouders eerst (m1n1
+    /// `pmgr_power_on` op naam). Voor een blok zonder `clock-gates`: de
+    /// apcie van de M6 heeft een lege lijst, en zijn domeinen staan in de
+    /// tabel als `APCIE_*`. Geeft het aantal namen dat aanging.
+    pub(crate) fn power_on_named(&self, names: &[&str]) -> usize {
+        names
+            .iter()
+            .filter(|n| {
+                self.records()
+                    .find(|r| name_of(r) == n.as_bytes())
+                    .is_some_and(|r| self.set_mode(0, le16(r, OFF_ID), PS_ACTIVE, 0))
+            })
+            .count()
     }
 
     fn find(&self, id: u16) -> Option<&'a [u8]> {
@@ -146,9 +185,7 @@ impl<'a> Pmgr<'a> {
     pub(crate) fn reset_named(&self, names: &[&str]) -> usize {
         let mut done = 0;
         for r in self.records() {
-            let name = r.get(OFF_NAME..OFF_NAME + 16).unwrap_or_default();
-            let len = name.iter().position(|&c| c == 0).unwrap_or(16);
-            let name = name.get(..len).unwrap_or_default();
+            let name = name_of(r);
             if !names.iter().any(|n| n.as_bytes() == name) || Self::is_virtual(r) {
                 continue;
             }
@@ -168,6 +205,18 @@ impl<'a> Pmgr<'a> {
         }
         done
     }
+}
+
+/// De naam van een record, tot de eerste NUL.
+fn name_of(r: &[u8]) -> &[u8] {
+    let name = r.get(OFF_NAME..OFF_NAME + 16).unwrap_or_default();
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    name.get(..len).unwrap_or_default()
+}
+
+/// m1n1 `group_and_offset`: (groep, offset in bytes).
+const fn group_and_offset(v: u32) -> (usize, u64) {
+    ((v >> 24) as usize, (v & 0xff_ffff) as u64)
 }
 
 /// Schrijft de gewenste stand en wacht tot het blok hem MELDT: de
@@ -219,6 +268,17 @@ pub fn reset_ans() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_and_offset_like_m1n1() {
+        // De M6 (ADT 29-11): APCIE_GP in groep 0 op +0x8c0, PCPU_0 op
+        // +0x100 van pmgr-child reg[0] (0x3_0070_0000).
+        assert_eq!(group_and_offset(0x0000_08c0), (0, 0x8c0));
+        assert_eq!(group_and_offset(0x0200_1680), (2, 0x1680));
+        let mut r = [0u8; REC];
+        r[OFF_NAME..OFF_NAME + 8].copy_from_slice(b"APCIE_GP");
+        assert_eq!(name_of(&r), b"APCIE_GP");
+    }
 
     #[test]
     fn tunables_apply_mask_and_value() {

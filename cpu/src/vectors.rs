@@ -58,7 +58,18 @@ const KINDS: [&str; 16] = [
     "serror/lower-a32",
 ];
 
+/// De registers op het moment van een fatale exception: x1 tot en met x30
+/// zoals ze waren, sp op plek 31 (plek 0 is de soort, x0 zelf is dan al
+/// weg). De vector schrijft hier zonder de stack te raken: een fout van de
+/// stack zelf mag geen tweede fout worden. Eén plek voor alle cores; twee
+/// cores die tegelijk vallen, overschrijven elkaar (fataal is fataal).
+static FAULT_REGS: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+
 /// Een fatale exception: melden en parkeren. Aangeroepen vanuit de vector.
+/// Na de regel met ESR, ELR en FAR de registers (`HOPOS_EXCEPTION_REGS`)
+/// en de stand van de MMU (`HOPOS_EXCEPTION_SYS`): FAR is bij een fout als
+/// een niet-ondersteunde exclusive (DFSC 0x35, de M6 29-11) 0, en dan
+/// zegt alleen het basisregister welk adres het was.
 #[cfg_attr(
     not(all(target_arch = "aarch64", target_os = "none")),
     allow(dead_code) // alleen de vector roept dit aan
@@ -73,7 +84,59 @@ extern "C" fn fault(kind: u64, esr: u64, elr: u64, far: u64) -> ! {
         "exception: {name} ESR={esr:#x} (EC {:#x}) ELR={elr:#x} FAR={far:#x} HOPOS_EXCEPTION",
         esr >> 26
     ));
+    let r = |i: usize| FAULT_REGS.get(i).map_or(0, |v| v.load(Relaxed));
+    for row in 0..4 {
+        let b = row * 8;
+        crate::console::emergency(format_args!(
+            "exception: x{}..x{}: {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} HOPOS_EXCEPTION_REGS",
+            b,
+            b + 7,
+            if b == 0 { 0 } else { r(b) },
+            r(b + 1),
+            r(b + 2),
+            r(b + 3),
+            r(b + 4),
+            r(b + 5),
+            r(b + 6),
+            r(b + 7)
+        ));
+    }
+    let (sctlr, tcr, mair, mpidr, spsr) = arch::sys();
+    crate::console::emergency(format_args!(
+        "exception: sp={:#x} (x31 above) SCTLR_EL2={sctlr:#x} TCR_EL2={tcr:#x} MAIR_EL2={mair:#x} MPIDR={mpidr:#x} SPSR_EL2={spsr:#x} HOPOS_EXCEPTION_SYS",
+        r(31)
+    ));
     crate::boot::park()
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+mod arch {
+    /// SCTLR, TCR en MAIR van EL2, MPIDR en SPSR_EL2: lezen zonder
+    /// neveneffect.
+    pub(super) fn sys() -> (u64, u64, u64, u64, u64) {
+        let (s, t, m, p, f): (u64, u64, u64, u64, u64);
+        // SAFETY: vijf systeemregisters lezen; geen geheugen, geen
+        // neveneffect.
+        unsafe {
+            core::arch::asm!(
+                "mrs {s}, sctlr_el2",
+                "mrs {t}, tcr_el2",
+                "mrs {m}, mair_el2",
+                "mrs {p}, mpidr_el1",
+                "mrs {f}, spsr_el2",
+                s = out(reg) s, t = out(reg) t, m = out(reg) m, p = out(reg) p, f = out(reg) f,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+        (s, t, m, p, f)
+    }
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+mod arch {
+    pub(super) fn sys() -> (u64, u64, u64, u64, u64) {
+        (0, 0, 0, 0, 0)
+    }
 }
 
 /// Staat de SError-drain gewapend? Dan neemt [`serror_el2`] een SError
@@ -261,8 +324,31 @@ __hopos_vectors:
     add sp, sp, #(20 * 8)
     eret
 
-    // Fataal: soort in x0, de drie registers erbij, naar Rust.
+    // Fataal: soort in x0. Eerst de registers naar FAULT_REGS, zonder de
+    // stack (x1 even in TPIDRRO_EL0, dat op dit pad niemand meer nodig
+    // heeft), dan de drie registers erbij, naar Rust.
 90:
+    msr tpidrro_el0, x1
+    adrp x1, {regs}
+    add x1, x1, :lo12:{regs}
+    stp x2, x3, [x1, #(2 * 8)]
+    stp x4, x5, [x1, #(4 * 8)]
+    stp x6, x7, [x1, #(6 * 8)]
+    stp x8, x9, [x1, #(8 * 8)]
+    stp x10, x11, [x1, #(10 * 8)]
+    stp x12, x13, [x1, #(12 * 8)]
+    stp x14, x15, [x1, #(14 * 8)]
+    stp x16, x17, [x1, #(16 * 8)]
+    stp x18, x19, [x1, #(18 * 8)]
+    stp x20, x21, [x1, #(20 * 8)]
+    stp x22, x23, [x1, #(22 * 8)]
+    stp x24, x25, [x1, #(24 * 8)]
+    stp x26, x27, [x1, #(26 * 8)]
+    stp x28, x29, [x1, #(28 * 8)]
+    mov x2, sp
+    stp x30, x2, [x1, #(30 * 8)]
+    mrs x2, tpidrro_el0
+    stp x0, x2, [x1, #(0 * 8)]
     mrs x1, esr_el2
     mrs x2, elr_el2
     mrs x3, far_el2
@@ -271,4 +357,5 @@ __hopos_vectors:
     entry = sym irq_entry,
     fault = sym fault,
     serror = sym serror_el2,
+    regs = sym FAULT_REGS,
 );

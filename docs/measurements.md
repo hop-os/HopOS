@@ -631,44 +631,43 @@ Bord:
 
 ## Mac mini M6
 
-Opzet: 3.2.3, 29-11, tools/meet. Vitals met 2 cores, 128 MiB. Over de draad
-tegen de O6N (bench-serve :9000, vitals :8090). Eerste meting: de M6 kwam
-op 29-11 op het netwerk.
+Opzet: disk4, 29-11, tools/meet. Vitals met 2 cores, 128 MiB. Over de draad
+tegen de O6N (bench-serve :9000, vitals :8090).
 
 **Vitals**
 
 | Meting | Nu | Hoogste v3 | v2 |
 | --- | --- | --- | --- |
-| cpu, Msteps/s | | | |
-| smp, speedup | | | |
-| burn begin → eind, Msteps/s | | | |
-| membw copy / triad, GB/s | | | |
-| memlat 32 KB / 2 MB / 8 MB, ns | | | |
-| alloc, allocs/s | | | |
-| storm, conn/s (p99 ms) | | | |
-| rtt naar de kern p50 / p99, µs | | | |
-| timer 1 ms, overslaap p50 / p99, µs | | | |
-| idle, wekken/s | | | |
-| disk schrijven / lezen / 4 KiB schrijven, MB/s | | | |
+| cpu, Msteps/s | 243 | 243 (disk4, 29-11) | |
+| smp, speedup | 2,00 | 2,00 (disk4, 29-11) | |
+| burn begin → eind, Msteps/s | 486 → 486 | 486 → 486 (disk4, 29-11) | |
+| membw copy / triad, GB/s | 13,3 / 14,3 | 13,3 / 14,3 (disk4, 29-11) | |
+| memlat 32 KB / 2 MB / 8 MB, ns | 4,12 / 16,3 / 17,2 | 4,12 / 16,3 / 17,2 (disk4, 29-11) | |
+| alloc, allocs/s | 219.777 | 219.777 (disk4, 29-11) | |
+| storm, conn/s (p99 ms) | 4971 (1,82) | 4971 (1,82) (disk4, 29-11) | |
+| rtt naar de kern p50 / p99, µs | 145 / 2940 | 145 / 2940 (disk4, 29-11) | |
+| timer 1 ms, overslaap p50 / p99, µs | 1072 / 2019 | 1072 / 2019 (disk4, 29-11) | |
+| idle, wekken/s | 142,5 | 142,5 (disk4, 29-11) | |
+| disk schrijven / lezen / 4 KiB schrijven, MB/s | 1445 / 994 / 81,3 | 1445 / 994 / 81,3 (disk4, 29-11) | |
 
 **Netwerk**
 
 | Meting | Nu | Hoogste v3 | v2 |
 | --- | --- | --- | --- |
-| De node in, MB/s | | | |
-| De node uit, MB/s | | | |
-| rtt over de draad p50 / p99 / koud, µs | | | |
-| Storm over de draad, conn/s (p99 ms) | | | |
-| Verbindingscyclus p50, ms | | | |
-| Storm, hairpin naar zichzelf, conn/s (p99 ms) | | | |
+| De node in, MB/s | 118,2 | 118,2 (disk4, 29-11) | |
+| De node uit, MB/s | 117,9 | 117,9 (disk4, 29-11) | |
+| rtt over de draad p50 / p99 / koud, µs | 193 / 236 / 203 | 193 / 236 / 203 (disk4, 29-11) | |
+| Storm over de draad, conn/s (p99 ms) | 9626 (3,97) | 9626 (3,97) (disk4, 29-11, met de hand) | |
+| Verbindingscyclus p50, ms | 0,61 | 0,61 (disk4, 29-11, met de hand) | |
+| Storm, hairpin naar zichzelf, conn/s (p99 ms) | 1962 (5,52) | 1962 (5,52) (disk4, 29-11) | |
 
 **In de node**
 
 | Meting | Nu | Hoogste v3 | v2 |
 | --- | --- | --- | --- |
-| App naar app, MB/s | | | |
-| rtt warm p50 / p99, µs | | | |
-| rtt koud p50, µs | | | |
+| App naar app, MB/s | 1997 | 1997 (disk4, 29-11) | |
+| rtt warm p50 / p99, µs | 77 / 153 | 77 / 153 (disk4, 29-11) | |
+| rtt koud p50, µs | 92 | 92 (disk4, 29-11) | |
 | App naar app, 40 GiB, MB/s | | | |
 
 **Watchdog**
@@ -693,6 +692,13 @@ op 29-11 op het netwerk.
 | Idem 6 apps, opdrachten/s | | | |
 | Idem zonder schijf (`hole=1`), 1 / 2 / 4 / 6 apps per call, opdrachten/s | | | |
 | Replica (SQLite op HopFS), persist-proef, ms | | | |
+
+Lezing: de cores lopen op de klok die iBoot achterliet (de p-states van
+de M6 staan nog dicht, `HOPOS_APPLE_PSTATE_SKIP`), dus cpu (243) en membw
+(13 GB/s) zijn een ondergrens; de M4 deed 542 en 36,5 met zijn klokrecept.
+Het netwerk zit op de lijn (118 MB/s in en uit op 1 Gbit). De storm over de
+draad en de cyclus zijn met de hand nagemeten: in de ronde gaf de vitals van
+de O6N 200 keer een weigering (errors=200), los ervan 0 fouten.
 
 Bord:
 - Mac18,5 J873g, t8152, 12 cores, 24 GB. Flips over de debugkabel en, in

@@ -275,7 +275,7 @@ impl Smc {
             // running with its RTKit session established"): een draaiende
             // SMC zonder HELLO adopteren; alleen het antwoord op INITIALIZE
             // bevestigt dat gesprek, en dat heeft zijn eigen termijn.
-            if !s.rt.adopt() {
+            if !s.rt.adopt() || s.rt.announce().is_err() {
                 return Err(e);
             }
             s.adopted = true;

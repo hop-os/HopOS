@@ -45,6 +45,10 @@ pub struct Chip {
     /// De SPMI-generatie van de primaire PMU: dan zet de kern de
     /// boot-vlaggen van iBoot (`pmu.rs`), zoals macOS. `None` = niet.
     pub pmu: Option<crate::pmu::Gen>,
+    /// De SRAM van de SMC als de ADT hem niet als `reg[1]` draagt: de M6
+    /// (aurora `t8152-j873g.dts` `smc` reg-names "sram": 0x3_0de0_0000,
+    /// 0x12_0000; de SMC legt zijn shared memory op 0x3_0de7_0000, 29-11).
+    pub smc_sram: Option<(u64, u64)>,
 }
 
 /// De p-states van een chip: waar de tabel begint, en of elk verzoek
@@ -111,6 +115,7 @@ pub const CHIP: Chip = Chip {
         known: true,
     },
     pmu: Some(crate::pmu::GEN1),
+    smc_sram: None,
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,
@@ -149,7 +154,7 @@ pub const CHIP: Chip = Chip {
         None => 0x3_0812_8000,
     },
     uart0: 0x3_3120_0000,
-    measured: false,
+    measured: true,
     // aurora linux `soc_t8152_info`: state 2 eerst, verify, 2000 µs; de
     // blokken op 0x2_10e2_0000 en 0x2_11e2_0000 (j873g.dts), wat
     // `cluster_base` uit de impl-regs ook geeft.
@@ -160,6 +165,7 @@ pub const CHIP: Chip = Chip {
         known: true,
     },
     pmu: Some(crate::pmu::GEN4),
+    smc_sram: Some((0x3_0de0_0000, 0x12_0000)),
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,

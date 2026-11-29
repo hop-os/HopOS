@@ -673,6 +673,14 @@ impl Rtkit {
         true
     }
 
+    /// Ons gesprek (weer) aanmelden bij een geadopteerde coprocessor: AP
+    /// power ON, zoals `boot` aan zijn eind doet. De SMC van de M6 die een
+    /// vorige kern stil zette (`quiesce`), antwoordt anders niet op
+    /// INITIALIZE (29-11). Zonder ack.
+    pub fn announce(&mut self) -> Result {
+        self.post(EP_MGMT, typed(MSG_AP_PWR_STATE) | u64::from(POWER_ON))
+    }
+
     /// De oslog-buffer van een v8 (aura `rtkit_handle_oslog_request`): met
     /// een adres heeft hij er zelf een en antwoorden we niet; zonder geven
     /// we er een uit de pool en melden hem.

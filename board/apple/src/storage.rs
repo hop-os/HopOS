@@ -371,7 +371,10 @@ pub(crate) fn temp_milli_c(smc: bool) -> Option<i32> {
         return None;
     }
     let (base, _) = fwinfo::reg("/arm-io/smc", 0)?;
-    let (sram, sram_size) = fwinfo::reg("/arm-io/smc", 1)?;
+    let (sram, sram_size) = match crate::chip::CHIP.smc_sram {
+        Some(s) => s,
+        None => fwinfo::reg("/arm-io/smc", 1)?,
+    };
     // SAFETY: `/arm-io/smc` reg[0] is het ASC-blok van de SMC (Device-
     // gemapt); SMC_POOL is van deze coprocessor alleen.
     let mut rt = unsafe { Rtkit::new(Pa(base), "smc", Pa(SMC_POOL.0), SMC_POOL.1, now) }.ok()?;
@@ -385,7 +388,8 @@ pub(crate) fn temp_milli_c(smc: bool) -> Option<i32> {
         // SAFETY: binnen `/arm-io/smc` reg[2], onder 512 GB, Device-gemapt.
         unsafe { rt.use_postoffice(Pa(po)) };
     }
-    // SAFETY: reg[1] is de SRAM van de SMC, Device-gemapt, voor altijd.
+    // SAFETY: de SRAM van de SMC (reg[1], of `chip.smc_sram`), onder 512 GB
+    // en dus Device-gemapt, voor altijd.
     let mut smc = match unsafe { Smc::open(rt, Pa(sram), sram_size) } {
         Ok(s) => s,
         Err(e) => {

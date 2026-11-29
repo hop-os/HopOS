@@ -55,7 +55,7 @@ mod mmu;
 pub mod nic;
 pub mod pcie;
 pub mod pmgr;
-mod pmu;
+pub mod pmu;
 pub mod slots;
 pub mod storage;
 pub mod wdt;

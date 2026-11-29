@@ -42,9 +42,9 @@ pub struct Chip {
     pub eth: Option<Eth>,
     /// Hoe de p-states van deze chip werken.
     pub dvfs: Dvfs,
-    /// Zet de kern de boot-vlaggen van iBoot in de PMIC (`pmu.rs`): op de
-    /// M6 gemeten (SPMI gen 4); de M4 heeft die faalmode nooit laten zien.
-    pub pmu_flags: bool,
+    /// De SPMI-generatie van de primaire PMU: dan zet de kern de
+    /// boot-vlaggen van iBoot (`pmu.rs`), zoals macOS. `None` = niet.
+    pub pmu: Option<crate::pmu::Gen>,
 }
 
 /// De p-states van een chip: waar de tabel begint, en of elk verzoek
@@ -115,7 +115,7 @@ pub const CHIP: Chip = Chip {
         boot_tune: true,
         known: true,
     },
-    pmu_flags: false,
+    pmu: Some(crate::pmu::GEN1),
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,
@@ -165,7 +165,7 @@ pub const CHIP: Chip = Chip {
         boot_tune: false,
         known: true,
     },
-    pmu_flags: true,
+    pmu: Some(crate::pmu::GEN4),
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,

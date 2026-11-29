@@ -342,6 +342,13 @@ impl Board for Apple {
         console::write
     }
 
+    /// De dockchannel leest ook: de flip over de debugkabel.
+    const CONSOLE_READS: bool = true;
+
+    fn console_read(&self) -> Option<u8> {
+        console::read()
+    }
+
     fn firmware(&self) -> &'static str {
         "boot: iBoot or m1n1 (boot_args in x0, ADT), no PSCI, VHE-only EL2, 48-bit identity map"
     }

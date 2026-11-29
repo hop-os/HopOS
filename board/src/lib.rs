@@ -425,6 +425,17 @@ pub trait Board: Sync + Watchdog + Thermal + ClockKnob {
         None
     }
 
+    /// Kan [`Board::console_read`] lezen? Zonder leest de kern de console
+    /// niet (`hopos.debugflip`).
+    const CONSOLE_READS: bool = false;
+
+    /// Eén byte van de console als er een wacht, zonder te wachten. Voor de
+    /// flip over de debugkabel (`hopos/src/debugflip.rs`); `None` als er
+    /// niets is of het board niet kan lezen.
+    fn console_read(&self) -> Option<u8> {
+        None
+    }
+
     /// Het exception level waarop we booten, zoals de stub het las.
     fn privilege(&self, el: u8) -> Result<(), Error> {
         require_el2(el)

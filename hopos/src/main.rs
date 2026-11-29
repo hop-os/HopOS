@@ -15,6 +15,7 @@
 mod clock;
 mod config;
 mod conport; // de console over TCP: de ring achter de UART (conport.rs)
+mod debugflip; // de flip over de debugkabel (debugflip.rs)
 mod flip; // FLIP: de kern-flip (flip.rs)
 mod glue; // `DevMem`, `KernConsole` en de outbox van een slot (glue.rs)
 mod kooi; // de kooi als beleid, voor elke architectuur (kooi.rs)
@@ -456,6 +457,7 @@ fn setup(board: &'static Machine, el: u8, wd: watchdog::Armed) -> <Machine as Bo
 
     // De flip-taak, en na een landing de guard.
     flip::start(exec, hok.is_some());
+    debugflip::start(exec);
     // De slots: de kooi-lijm, de lifecycle-actor en de servicers (slots.rs).
     // Met een overdracht adopteren ze de bewoners, en Hop komt pas als het
     // net luistert.

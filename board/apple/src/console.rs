@@ -52,6 +52,10 @@ pub fn adopt_adt(d: u64) -> Option<u64> {
 
 const DOCK_TX: u64 = 0x4004;
 const DOCK_TX_FREE: u64 = 0x4014;
+/// De ontvangstkant (m1n1 `dockchannel_uart.c`): de byte in bits 15:8 van
+/// DATA_RX8, het aantal wachtende bytes in DATA_RX_COUNT.
+const DOCK_RX: u64 = 0x401c;
+const DOCK_RX_COUNT: u64 = 0x402c;
 const UTRSTAT: u64 = 0x10;
 const UTXH: u64 = 0x20;
 const UTRSTAT_TXBE: u32 = 1 << 1;
@@ -93,6 +97,17 @@ fn put_both(c: u8) {
         c,
         &UART_LINE,
     );
+}
+
+/// Eén byte van de dockchannel als er een wacht (de laptop via Debug USB),
+/// anders `None`; wacht nooit.
+#[must_use]
+pub fn read() -> Option<u8> {
+    let d = dockchannel();
+    if d == 0 || dev::read32(Pa(d + DOCK_RX_COUNT)) == 0 {
+        return None;
+    }
+    Some((dev::read32(Pa(d + DOCK_RX)) >> 8) as u8)
 }
 
 /// De console-haak van de kern: `\n` wordt `\r\n` (de tty aan de andere kant

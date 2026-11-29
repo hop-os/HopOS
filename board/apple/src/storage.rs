@@ -230,6 +230,11 @@ fn open(
 /// `asc_init`): `reg[2]` plus (2 * nummer + !postoffice) * 0x80, en 0x10000
 /// erbij als hij niet de alias-bank gebruikt. `None` voor de oude mailbox.
 fn postoffice(t: &fw::adt::Adt<'_>, node: fw::adt::Node) -> Option<u64> {
+    postoffice_of(t, node, "/arm-io/ans")
+}
+
+/// [`postoffice`] voor de node op `path`.
+fn postoffice_of(t: &fw::adt::Adt<'_>, node: fw::adt::Node, path: &str) -> Option<u64> {
     if !fwinfo::compatible(t, node, "iop,ascwrap-v8") {
         return None;
     }
@@ -240,16 +245,16 @@ fn postoffice(t: &fw::adt::Adt<'_>, node: fw::adt::Node) -> Option<u64> {
         Some(b) => b.starts_with(b"true"),
     };
     let num = u64::from(t.u32(node, "msgbox-mailbox-num").unwrap_or(0));
-    let (base, size) = t.reg("/arm-io/ans", 2)?;
+    let (base, size) = t.reg(path, 2)?;
     let mut off = (2 * num + u64::from(!flag("msgbox-using-postoffice"))) * 0x80;
     if !flag("msgbox-using-alias") {
         off += 0x1_0000;
     }
     if off + 0x24 > size {
-        println!("disk: ascwrap-v8 mailbox {num} lies outside reg[2] ({size:#x})");
+        println!("{path}: ascwrap-v8 mailbox {num} lies outside reg[2] ({size:#x})");
         return None;
     }
-    println!("disk: ascwrap-v8 mailbox {num} at {:#x}", base + off);
+    println!("{path}: ascwrap-v8 mailbox {num} at {:#x}", base + off);
     Some(base + off)
 }
 
@@ -367,7 +372,17 @@ pub(crate) fn temp_milli_c(smc: bool) -> Option<i32> {
     let (sram, sram_size) = fwinfo::reg("/arm-io/smc", 1)?;
     // SAFETY: `/arm-io/smc` reg[0] is het ASC-blok van de SMC (Device-
     // gemapt); SMC_POOL is van deze coprocessor alleen.
-    let rt = unsafe { Rtkit::new(Pa(base), "smc", Pa(SMC_POOL.0), SMC_POOL.1, now) }.ok()?;
+    let mut rt = unsafe { Rtkit::new(Pa(base), "smc", Pa(SMC_POOL.0), SMC_POOL.1, now) }.ok()?;
+    // De M6: ook de SMC is een ascwrap-v8 (aura: "mailbox 0, aperture 1 in
+    // the non-alias bank", wat `postoffice` zonder msgbox-properties geeft).
+    let t = fwinfo::adt()?;
+    if let Some(po) = t
+        .path("/arm-io/smc")
+        .and_then(|n| postoffice_of(&t, n, "/arm-io/smc"))
+    {
+        // SAFETY: binnen `/arm-io/smc` reg[2], onder 512 GB, Device-gemapt.
+        unsafe { rt.use_postoffice(Pa(po)) };
+    }
     // SAFETY: reg[1] is de SRAM van de SMC, Device-gemapt, voor altijd.
     let mut smc = match unsafe { Smc::open(rt, Pa(sram), sram_size) } {
         Ok(s) => s,
@@ -380,6 +395,12 @@ pub(crate) fn temp_milli_c(smc: bool) -> Option<i32> {
         .into_iter()
         .find_map(|k| smc.float(key(k)).ok());
     let c = named.or_else(|| smc.hottest().ok().flatten().map(|s| s.celsius));
-    let _ = smc.sleep();
+    // Een geadopteerde SMC (de M6) regelt fans en stroom door: niet laten
+    // slapen, alleen onze kant stil (aura `smc_shutdown`).
+    let _ = if smc.adopted() {
+        smc.quiesce()
+    } else {
+        smc.sleep()
+    };
     c.map(|c| (c * 1000.0) as i32)
 }

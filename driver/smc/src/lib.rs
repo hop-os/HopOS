@@ -235,6 +235,8 @@ impl State {
 pub struct Smc {
     rt: Rtkit,
     st: State,
+    /// Het gesprek was er al (de M6); dan nooit laten slapen.
+    adopted: bool,
 }
 
 impl Smc {
@@ -256,6 +258,7 @@ impl Smc {
     /// `/arm-io/smc`), gemapt voor altijd; de driver leest daaruit.
     pub unsafe fn open(rt: Rtkit, sram: Pa, sram_size: u64) -> Result<Self> {
         let mut s = Self {
+            adopted: false,
             rt,
             st: State {
                 sram: (sram, sram_size),
@@ -267,12 +270,23 @@ impl Smc {
                 failed: None,
             },
         };
-        s.with_rt(|rt, app| rt.boot(app))?;
+        if let Err(e) = s.with_rt(|rt, app| rt.boot(app)) {
+            // De M6 (aura `smc_init`: "a previous stage leaves the SMC
+            // running with its RTKit session established"): een draaiende
+            // SMC zonder HELLO adopteren; alleen het antwoord op INITIALIZE
+            // bevestigt dat gesprek, en dat heeft zijn eigen termijn.
+            if !s.rt.adopt() {
+                return Err(e);
+            }
+            s.adopted = true;
+        }
         match s.initialize() {
             Ok(()) => Ok(s),
             Err(e) => {
                 // Beste inspanning; de fout hierboven is het verhaal.
-                let _ = s.sleep();
+                if !s.adopted {
+                    let _ = s.sleep();
+                }
                 Err(e)
             }
         }
@@ -283,7 +297,7 @@ impl Smc {
         &mut self,
         f: impl FnOnce(&mut Rtkit, &mut dyn FnMut(u8, u64)) -> driver_rtkit::Result<T>,
     ) -> Result<T> {
-        let Self { rt, st } = self;
+        let Self { rt, st, .. } = self;
         f(rt, &mut |ep, m| st.handle(ep, m)).map_err(Error::Rtkit)
     }
 
@@ -308,6 +322,19 @@ impl Smc {
     /// Zet de SMC in slaap (zie [`Rtkit::sleep`]).
     pub fn sleep(&mut self) -> Result {
         self.with_rt(|rt, app| rt.sleep(app))
+    }
+
+    /// Klaar met meten zonder de SMC te laten slapen: alleen de AP-kant
+    /// stil (aura `smc_shutdown`). Voor een geadopteerde SMC (de M6), die
+    /// door moet met fans en stroom.
+    pub fn quiesce(&mut self) -> Result {
+        self.with_rt(|rt, app| rt.quiesce(app))
+    }
+
+    /// Of [`open`](Self::open) een draaiend gesprek overnam.
+    #[must_use]
+    pub fn adopted(&self) -> bool {
+        self.adopted
     }
 
     fn send(&mut self, cmd: u8, size: u8, key: u32) -> Result<usize> {

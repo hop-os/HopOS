@@ -864,6 +864,22 @@ impl Rtkit {
             .map(drop)
     }
 
+    /// Alleen de AP-kant stil (aura `rtkit_quiesce`, wat aura met de SMC
+    /// van de M6 doet): de coprocessor zelf blijft draaien. Voor de SMC, die
+    /// ook de fans en de stroom regelt.
+    pub fn quiesce(&mut self, app: &mut (impl FnMut(u8, u64) + ?Sized)) -> Result {
+        let q = typed(MSG_AP_PWR_STATE) | u64::from(POWER_QUIESCED);
+        self.say(EP_MGMT, q, app)?;
+        if !self.wait(POWER_TIMEOUT_NS, app, |r| r.ap_power == POWER_QUIESCED)? {
+            return Err(Error::Power {
+                name: self.name,
+                waiting: Wait::Quiesced,
+                state: self.ap_power,
+            });
+        }
+        Ok(())
+    }
+
     /// Zet de coprocessor terug zoals we hem aantroffen: eerst melden dat
     /// wij weggaan, dan hem in slaap, dan zijn kern stilzetten.
     ///

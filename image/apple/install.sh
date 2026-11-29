@@ -258,17 +258,41 @@ diskutil apfs updatePreboot "$VOLUME" || {
 	exit 1
 }
 
+# How full the Preboot volume is, before the install: repeated installs leave
+# copies of the boot object there, and a kmutil that cannot write the new one
+# leaves the old registration's file behind -- the M6 on 29-11 booted only the
+# image it had accepted earlier and called every new one "Kernelcache image
+# not valid".
+say ""
+say "Preboot before the install:"
+diskutil apfs list 2>/dev/null | grep -B1 -A4 "(Preboot)" | grep -E "Preboot|Capacity Consumed" || true
+
 # COMPRESS=1 adds kmutil's --compress: the same install, but the payload goes
 # into the LocalPolicy packed. Off by default, which is kmutil's own default
 # too — the firmware then unpacks it, and during bring-up that is one step in
 # the chain you would rather not have.
+say "Installing $(basename "$IMAGE"), sha256 $(shasum -a 256 "$IMAGE" | cut -c1-16)..."
+KM=0
 if [ -n "${COMPRESS:-}" ]; then
 	kmutil configure-boot -c "$IMAGE" --raw --compress --entry-point 2048 \
-		--lowest-virtual-address 0 -v "$VOLUME"
+		--lowest-virtual-address 0 -v "$VOLUME" || KM=$?
 else
 	kmutil configure-boot -c "$IMAGE" --raw --entry-point 2048 \
-		--lowest-virtual-address 0 -v "$VOLUME"
+		--lowest-virtual-address 0 -v "$VOLUME" || KM=$?
 fi
+if [ "$KM" -ne 0 ]; then
+	say ""
+	say "kmutil FAILED (exit $KM). Nothing valid is registered now: iBoot will"
+	say "say 'Kernelcache image not valid'. The message above is the reason."
+	exit 1
+fi
+# And Preboot once more, now that the new object is registered: iBoot reads
+# Preboot, and the rebuild above ran before kmutil wrote anything (29-11:
+# only an object that was already there booted).
+say "Rebuilding the Preboot volume once more, after the install."
+diskutil apfs updatePreboot "$VOLUME" || say "(updatePreboot after the install failed; see above)"
+say "Preboot after the install:"
+diskutil apfs list 2>/dev/null | grep -B1 -A4 "(Preboot)" | grep -E "Preboot|Capacity Consumed" || true
 
 rule "Done"
 say "Restart this Mac and it comes up as a HopOS node."

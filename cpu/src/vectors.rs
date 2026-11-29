@@ -65,6 +65,60 @@ const KINDS: [&str; 16] = [
 /// cores die tegelijk vallen, overschrijven elkaar (fataal is fataal).
 static FAULT_REGS: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
 
+/// De guard van [`guarded_read32`]: niet nul = een data-abort op EL2 is
+/// verwacht en wordt overgeslagen (m1n1 `exc_guard = GUARD_SKIP`).
+static PROBE_GUARD: AtomicU64 = AtomicU64::new(0);
+/// Niet nul als de guard een abort opving.
+static PROBE_HIT: AtomicU64 = AtomicU64::new(0);
+
+/// Leest een 32-bit register dat misschien niet bestaat: een synchrone
+/// data-abort (een SEA van een blok dat er niet is of niet aanstaat) geeft
+/// `None` in plaats van een dode kern. Zoals m1n1's proxy onbekende
+/// registers leest (`exc_guard`). Alleen voor meten tijdens een bring-up,
+/// op de kern-core en niet gelijktijdig: de guard is één vlag. Een abort die
+/// pas later als SError landt, vangt dit niet; de aanroeper toetst daarna
+/// zelf (board/apple `serror_check`).
+#[must_use]
+pub fn guarded_read32(a: u64) -> Option<u32> {
+    PROBE_HIT.store(0, Release);
+    PROBE_GUARD.store(1, Release);
+    let v = arch_guard::read32(a);
+    PROBE_GUARD.store(0, Release);
+    (PROBE_HIT.load(Acquire) == 0).then_some(v)
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+mod arch_guard {
+    /// Eén `ldr` van vier bytes: precies de instructie die de guard
+    /// overslaat (ELR + 4). Bij een abort is de waarde betekenisloos.
+    pub(super) fn read32(a: u64) -> u32 {
+        let v: u32;
+        // SAFETY: een lees van een MMIO-adres dat de aanroeper wil meten;
+        // een abort gaat langs de guard (de vector slaat deze instructie
+        // over), de barrières houden hem synchroon bij deze lees.
+        unsafe {
+            core::arch::asm!(
+                "dsb sy",
+                "ldr {v:w}, [{a}]",
+                "dsb sy",
+                v = out(reg) v,
+                a = in(reg) a,
+                options(nostack, preserves_flags)
+            );
+        }
+        v
+    }
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+mod arch_guard {
+    pub(super) fn read32(_a: u64) -> u32 {
+        // Op de host bestaat er geen MMIO: elke lees "faalt".
+        super::PROBE_HIT.store(1, super::Release);
+        0
+    }
+}
+
 /// Een fatale exception: melden en parkeren. Aangeroepen vanuit de vector.
 /// Na de regel met ESR, ELR en FAR de registers (`HOPOS_EXCEPTION_REGS`)
 /// en de stand van de MMU (`HOPOS_EXCEPTION_SYS`): FAR is bij een fout als
@@ -218,10 +272,10 @@ __hopos_vectors:
     b 90f
     .endr
 
-    // Huidige EL met SP_EL2: hier draait de kern.
+    // Huidige EL met SP_EL2: hier draait de kern. Sync eerst langs de
+    // guard van `guarded_read32` (85).
     .balign 0x80
-    mov x0, #4
-    b 90f
+    b 85f
     .balign 0x80
     b 80f
     .balign 0x80
@@ -324,6 +378,31 @@ __hopos_vectors:
     add sp, sp, #(20 * 8)
     eret
 
+    // De guard (m1n1 GUARD_SKIP): staat PROBE_GUARD en is het een
+    // data-abort (EC 0x25), dan PROBE_HIT zetten, de instructie overslaan
+    // en terug. x0 leeft zolang in TPIDRRO_EL0; niets anders wordt geraakt.
+85:
+    msr tpidrro_el0, x0
+    adrp x0, {guard}
+    ldr x0, [x0, :lo12:{guard}]
+    cbz x0, 86f
+    mrs x0, esr_el2
+    lsr x0, x0, #26
+    cmp x0, #0x25
+    b.ne 86f
+    adrp x0, {hit}
+    add x0, x0, :lo12:{hit}
+    str x0, [x0]
+    mrs x0, elr_el2
+    add x0, x0, #4
+    msr elr_el2, x0
+    mrs x0, tpidrro_el0
+    eret
+86:
+    mrs x0, tpidrro_el0
+    mov x0, #4
+    b 90f
+
     // Fataal: soort in x0. Eerst de registers naar FAULT_REGS, zonder de
     // stack (x1 even in TPIDRRO_EL0, dat op dit pad niemand meer nodig
     // heeft), dan de drie registers erbij, naar Rust.
@@ -358,4 +437,6 @@ __hopos_vectors:
     fault = sym fault,
     serror = sym serror_el2,
     regs = sym FAULT_REGS,
+    guard = sym PROBE_GUARD,
+    hit = sym PROBE_HIT,
 );

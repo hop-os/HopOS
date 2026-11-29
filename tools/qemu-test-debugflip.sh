@@ -1,0 +1,100 @@
+#!/bin/sh
+# De flip over de console op QEMU virt (hopos/src/debugflip.rs): een kern
+# zonder Hop en zonder flip-API krijgt een nieuwe kern over zijn UART, zoals
+# de M6 over de dockchannel (image/apple/debugflip.py). Groen alleen als:
+#
+#   kern A    HOPOS_BOOT gen=1 stamp=A en HOPOS_DEBUGFLIP_UP;
+#   de bundel HOPOS_DEBUGFLIP_GOT, HOPOS_FLIP_STAGED, HOPOS_DEBUGFLIP_OK en
+#             HOPOS_FLIP_JUMP gen=2;
+#   kern B    HOPOS_BOOT gen=2 stamp=B en HOPOS_FLIP_BOOT gen=2;
+#   de guard  HOPOS_GUARD_SELFTEST ok (cpu::vectors::guarded_read32 op een
+#             adres buiten de map geeft None, de kern leeft door).
+#
+# De UART van QEMU staat op een TCP-poort; dit script leest de console en
+# schrijft de bundel met dezelfde kop en dezelfde stukken als debugflip.py.
+set -eu
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+. "$DIR/tools/lib.sh"
+TARGET=aarch64-unknown-none-softfloat
+ART="${ART:-$DIR/target/qemu-debugflip}"
+rm -rf "$ART"
+mkdir -p "$ART"
+cd "$DIR"
+
+# Eerst de bundel (stempel B): flip-bundle bouwt zelf, en schrijft dezelfde
+# kern-ELF als de build van A hieronder.
+HOPOS_STAMP=B sh "$DIR/image/flip-bundle.sh" virt >"$ART/bundle.log" 2>&1 || {
+	tail -5 "$ART/bundle.log"
+	echo "ROOD: geen bundel"
+	exit 1
+}
+cp "$DIR/target/hopos-virt.flip" "$ART/b.flip"
+HOPOS_STAMP=A cargo build --quiet --release --target "$TARGET" -p hopos --features board-qemuvirt
+cp "$DIR/target/$TARGET/release/hopos" "$ART/kern-a.elf"
+
+PORT="$(port 0 CONPORT)"
+qemu-system-aarch64 -M virt,gic-version=3,highmem-ecam=off,virtualization=on \
+	-cpu cortex-a53 -smp 2 -m 3G -display none -monitor none \
+	-serial "tcp:127.0.0.1:$PORT,server=on,wait=on" \
+	-global virtio-mmio.force-legacy=false \
+	-device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.0 -netdev user,id=n0 \
+	-blockdev driver=null-co,node-name=disk0,size=67108864,read-zeroes=on \
+	-device virtio-blk-device,drive=disk0,bus=virtio-mmio-bus.1 \
+	-append "hopos.debugflip=1 hopos.watchdog=off hopos.guardtest=1" \
+	-kernel "$ART/kern-a.elf" -no-reboot 2>"$ART/qemu.err" &
+QPID=$!
+trap 'kill $QPID 2>/dev/null || true' EXIT INT TERM
+
+python3 - "$PORT" "$ART/b.flip" "$ART/console.log" <<'PY'
+import hashlib, socket, sys, time
+port, bundle, logp = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+data = open(bundle, "rb").read()
+sha = hashlib.sha256(data).hexdigest()
+for _ in range(100):
+    try:
+        s = socket.create_connection(("127.0.0.1", port))
+        break
+    except OSError:
+        time.sleep(0.1)
+else:
+    sys.exit("ROOD: geen verbinding met de UART van QEMU")
+s.settimeout(0.2)
+log = open(logp, "wb")
+buf = bytearray()
+
+def pump(until, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            b = s.recv(65536)
+        except socket.timeout:
+            b = b""
+        if b:
+            buf.extend(b)
+            log.write(b)
+            log.flush()
+        if until.encode() in buf:
+            return True
+    return False
+
+def need(marker, secs):
+    if not pump(marker, secs):
+        print(f"ROOD: geen {marker} binnen {secs} s (console in {logp})")
+        sys.exit(1)
+    print(f"   {marker}")
+
+need("stamp=A", 60)
+need("HOPOS_GUARD_SELFTEST ok", 30)
+need("HOPOS_DEBUGFLIP_UP", 30)
+s.sendall(f"\nHOPFLIP1 {len(data):x} {sha}\n".encode())
+time.sleep(0.05)
+t0 = time.time()
+for i in range(0, len(data), 512):
+    s.sendall(data[i:i + 512])
+    time.sleep(0.0005)
+    pump("\x00never", 0)
+print(f"   {len(data)} bytes verstuurd in {time.time() - t0:.1f} s")
+for m in ("HOPOS_DEBUGFLIP_GOT", "HOPOS_FLIP_STAGED", "HOPOS_DEBUGFLIP_OK", "HOPOS_FLIP_JUMP gen=2", "HOPOS_FLIP_BOOT gen=2", "stamp=B"):
+    need(m, 60)
+print("GROEN: flip over de console, kern A -> kern B")
+PY

@@ -39,6 +39,9 @@ const IDLE: Duration = Duration::from_millis(20);
 /// Spawnt de taak als `hopos.debugflip=1` en het board kan lezen.
 #[inline(never)] // eigen frame, niet in dat van `setup` (main.rs)
 pub(crate) fn start(exec: &'static Executor) {
+    if BOARD.boot_param("hopos.guardtest") == "1" {
+        guard_selftest();
+    }
     if BOARD.boot_param("hopos.debugflip") != "1" {
         return;
     }
@@ -49,6 +52,19 @@ pub(crate) fn start(exec: &'static Executor) {
     if let Err(e) = exec.spawn(run(exec)) {
         println!("debugflip: task not spawned ({e:?})");
     }
+}
+
+/// De zelftest van `cpu::vectors::guarded_read32` (`hopos.guardtest=1`):
+/// een lees ver buiten de identity map (256 TiB) moet een abort zijn die de
+/// guard opvangt, en de kern leeft door.
+fn guard_selftest() {
+    let far = cpu::vectors::guarded_read32(0xffff_0000_0000);
+    let ok = far.is_none();
+    println!(
+        "debugflip: guard self-test, a read at 256 TiB gives {far:?}: {} HOPOS_GUARD_SELFTEST {}",
+        if ok { "caught" } else { "NOT caught" },
+        if ok { "ok" } else { "FAIL" }
+    );
 }
 
 /// Leest regels van de console en neemt een zending aan.

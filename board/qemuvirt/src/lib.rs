@@ -279,6 +279,13 @@ impl Board for QemuVirt {
         console_write
     }
 
+    /// De PL011 leest ook: de flip over de console (`hopos.debugflip`).
+    const CONSOLE_READS: bool = true;
+
+    fn console_read(&self) -> Option<u8> {
+        UART.getc_nowait()
+    }
+
     fn console_nowait(&self) -> Option<fn(&[u8]) -> usize> {
         Some(console_nowait)
     }

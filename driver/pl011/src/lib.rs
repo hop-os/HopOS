@@ -76,6 +76,8 @@ const _: () = {
 
 /// FR: TX-FIFO vol.
 const FR_TXFF: u32 = 1 << 5;
+/// FR: RX-FIFO leeg.
+const FR_RXFE: u32 = 1 << 4;
 /// LCR_H: FIFO's aan.
 const LCR_FEN: u32 = 1 << 4;
 /// LCR_H: 8 databits.
@@ -174,6 +176,16 @@ impl Pl011 {
         let r = self.regs();
         self.tx
             .put(|| r.fr.read() & FR_TXFF == 0, || r.dr.write(u32::from(c)));
+    }
+
+    /// Eén ontvangen byte als er een wacht, zonder te wachten (de flip over
+    /// de console, `hopos/src/debugflip.rs`).
+    pub fn getc_nowait(&self) -> Option<u8> {
+        let r = self.regs();
+        if r.fr.read() & FR_RXFE != 0 {
+            return None;
+        }
+        Some((r.dr.read() & 0xff) as u8)
     }
 
     /// Schrijft van `b` wat er nu in de TX-FIFO past, zonder te wachten,

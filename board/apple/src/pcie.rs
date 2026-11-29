@@ -417,47 +417,58 @@ fn bridge_name(p: usize) -> &'static str {
     NAMES.get(p).copied().unwrap_or("")
 }
 
-/// De PHY-klokken op een chip zonder bewezen recept (de M6, 29-11: CLK0
-/// kwam op reg[2] + 0x20000 niet binnen 50 ms, met de APCIE-domeinen aan en
-/// de referentieklok op 100 MHz). Eerst de stand van alles wat ertoe doet,
-/// dan per kandidaat (de M5-indeling, de M4-indeling, het blok zelf) de
-/// aanvraag met 500 ms en een SError-toets, elk met een regel
-/// (`HOPOS_APCIE_PROBE`). Geeft de PHY die bevestigde.
-fn probe_phy(blk: u64, first: u64, cmn: u64, rc: u64) -> Result<u64, Why> {
-    let rd = |a: u64| dev::read32(Pa(a));
-    println!(
-        "apcie: probe: blk {blk:#x} [0]={:#x} [4]={:#x} [8]={:#x} cmn {cmn:#x} [0]={:#x} [8]={:#x} rc [50]={:#x} [54]={:#x} [58]={:#x} HOPOS_APCIE_PROBE",
-        rd(blk),
-        rd(blk + 4),
-        rd(blk + 8),
-        rd(cmn),
-        rd(cmn + 8),
-        rd(rc + 0x50),
-        rd(rc + 0x54),
-        rd(rc + 0x58)
-    );
-    crate::serror_check("apcie probe: reading the PHY blocks");
-    for cand in [first, blk + 0x8000, blk] {
-        let before = rd(cand + PHY_CTRL);
-        rmw(cand + PHY_CTRL, 0, PHY_CLK0REQ);
-        let ack0 = poll(cand + PHY_CTRL, PHY_CLK0ACK, PHY_CLK0ACK, 500 * MS);
-        let mid = rd(cand + PHY_CTRL);
-        let ack1 = ack0 && {
-            rmw(cand + PHY_CTRL, 0, PHY_CLK1REQ);
-            poll(cand + PHY_CTRL, PHY_CLK1ACK, PHY_CLK1ACK, 500 * MS)
-        };
-        let serr = crate::serror_check("apcie probe: a PHY clock request");
+/// De PHY-klokken op een chip zonder bewezen recept (de M6, 29-11). Ronde 5:
+/// CLK0 kwam op reg[2] + 0x20000 niet binnen 50 ms, met de APCIE-domeinen
+/// aan en de referentieklok op 100 MHz. Ronde 6: een gewone lees van
+/// reg[2] + 0 gaf een synchrone abort (dat woord bestaat niet; de
+/// tunables raken alleen +0x10000/+0x14000/+0x18000, de PHY per poort, en
+/// +0x20000). Daarom nu alleen `cpu::vectors::guarded_read32`: eerst een
+/// kaart van wat leesbaar is, dan de aanvraag op `phy` met 500 ms, elk met
+/// een regel (`HOPOS_APCIE_PROBE`). Geeft `phy` als beide klokken
+/// bevestigden.
+fn probe_phy(blk: u64, phy: u64, cmn: u64, rc: u64) -> Result<u64, Why> {
+    let g = cpu::vectors::guarded_read32;
+    let show = |v: Option<u32>| v.map_or(u64::MAX, u64::from);
+    for (name, base) in [
+        ("blk", blk),
+        ("cmn", cmn),
+        ("blk+8000", blk + 0x8000),
+        ("phy0", blk + 0x1_0000),
+        ("phy1", blk + 0x1_4000),
+        ("phy2", blk + 0x1_8000),
+        ("phy", phy),
+        ("phy+4000", phy + 0x4000),
+        ("rc", rc),
+        ("rc+50", rc + 0x50),
+    ] {
         println!(
-            "apcie: probe: phy {cand:#x} CTRL {before:#x} -> {mid:#x} -> {:#x}, clk0 {ack0} clk1 {ack1}, serror {serr} HOPOS_APCIE_PROBE",
-            rd(cand + PHY_CTRL)
+            "apcie: probe: {name} {base:#x}: {:#x} {:#x} {:#x} {:#x} (ffffffffffffffff = abort) HOPOS_APCIE_PROBE",
+            show(g(base)),
+            show(g(base + 4)),
+            show(g(base + 8)),
+            show(g(base + 0xc))
         );
-        if ack0 && ack1 {
-            return Ok(cand);
-        }
-        // De aanvraag terugnemen voor de volgende kandidaat.
-        rmw(cand + PHY_CTRL, PHY_CLK0REQ | PHY_CLK1REQ, 0);
     }
-    Err("apcie: no PHY candidate acknowledged its clocks (see the probe lines)")
+    crate::serror_check("apcie probe: the read map");
+    let before = g(phy + PHY_CTRL).ok_or("apcie: the PHY control word aborts")?;
+    rmw(phy + PHY_CTRL, 0, PHY_CLK0REQ);
+    let ack0 = poll(phy + PHY_CTRL, PHY_CLK0ACK, PHY_CLK0ACK, 500 * MS);
+    let mid = show(g(phy + PHY_CTRL));
+    let ack1 = ack0 && {
+        rmw(phy + PHY_CTRL, 0, PHY_CLK1REQ);
+        poll(phy + PHY_CTRL, PHY_CLK1ACK, PHY_CLK1ACK, 500 * MS)
+    };
+    let serr = crate::serror_check("apcie probe: the PHY clock request");
+    println!(
+        "apcie: probe: phy {phy:#x} CTRL {before:#x} -> {mid:#x} -> {:#x}, clk0 {ack0} clk1 {ack1}, serror {serr} HOPOS_APCIE_PROBE",
+        show(g(phy + PHY_CTRL))
+    );
+    if ack0 && ack1 {
+        Ok(phy)
+    } else {
+        rmw(phy + PHY_CTRL, PHY_CLK0REQ | PHY_CLK1REQ, 0);
+        Err("apcie: the PHY did not acknowledge its clocks (see the probe lines)")
+    }
 }
 
 /// Vraagt de twee PHY-klokken aan en wacht op elke bevestiging.

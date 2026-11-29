@@ -447,37 +447,33 @@ impl Rtl8126 {
     }
 
     /// `rtl_enable_rxdvgate` + `rtl_wait_txrx_fifo_empty` (VER_63+): het
-    /// RX-datapad dicht, en wachten tot de FIFO's leeg zijn.
-    fn enable_rxdv_gate(&self) -> Result {
+    /// RX-datapad dicht, en wachten tot de FIFO's leeg zijn. Zoals Linux
+    /// (`rtl_loop_wait_high` logt een time-out en gaat door): de CmdReset
+    /// erna zet de chip toch schoon. De M6 (29-11): na een warme flip met
+    /// verkeer op de lijn (de flip kwam over deze NIC) bleef 0xd3 op 0x22
+    /// staan, en een harde fout hier kostte de node zijn netwerk. `false`
+    /// als een van de twee wachttijden verstreek.
+    fn enable_rxdv_gate(&self) -> bool {
         let r = self.regs();
         r.misc.update(|v| v | MISC_RXDV_GATED);
         dev::delay(self.now, 2_000_000);
         r.chip_cmd.update(|v| v | CMD_STOP_REQ);
-        self.wait8(
-            "rx/tx fifo empty",
-            &r.mcu,
-            0xd3,
-            MCU_RXTX_EMPTY,
-            MCU_RXTX_EMPTY,
-            4_200_000,
-        )?;
-        if dev::poll_until(self.now, 4_200_000, || {
+        let a = dev::poll_until(self.now, 4_200_000, || {
+            r.mcu.read() & MCU_RXTX_EMPTY == MCU_RXTX_EMPTY
+        });
+        let b = dev::poll_until(self.now, 4_200_000, || {
             r.intr_mitig.read() & 0x0103 == 0x0103
-        }) {
-            return Ok(());
-        }
-        Err(Error::Timeout {
-            what: "fifo empty (0xe2)",
-            reg: 0xe2,
-            val: u32::from(r.intr_mitig.read()),
-        })
+        });
+        a && b
     }
 
     /// `rtl_hw_init_8125`: één keer bij de probe, vóór de eerste CmdReset:
     /// uit OOB-modus, link-list klaar.
     fn hw_init(&self) -> Result {
         let r = self.regs();
-        self.enable_rxdv_gate()?;
+        // Een volle FIFO is hier geen reden om te stoppen (Linux); het
+        // stukje dat wél moet lukken, de link-list, komt hieronder.
+        let _ = self.enable_rxdv_gate();
         r.chip_cmd.update(|v| v & !(CMD_TX_ENB | CMD_RX_ENB));
         dev::delay(self.now, 1_000_000);
         r.mcu.update(|v| v & !MCU_NOW_IS_OOB);
@@ -534,7 +530,8 @@ impl Rtl8126 {
         self.irq_mask_and_ack();
         let r = self.regs();
         r.rx_config.update(|v| v & !RX_ACCEPT_MASK);
-        self.enable_rxdv_gate()?;
+        // Als in `hw_init`: wachten, niet weigeren; de reset hieronder.
+        let _ = self.enable_rxdv_gate();
         dev::delay(self.now, 2_000_000);
         self.hw_reset()?;
         self.hw_start()

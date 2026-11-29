@@ -204,14 +204,16 @@ fn refusals_are_named() {
     let e = unsafe { Rtl8126::new(m.base, m.dma, DMA_NEED, now) }.err();
     assert_eq!(e, Some(Error::NoMac));
     let m = chip(0x649, false);
-    dev::write8(at(m.base, 0xd3), 0); // de FIFO's worden nooit leeg
+    // De FIFO's worden nooit leeg en de link-list nooit klaar: de FIFO-wacht
+    // laat het gaan (Linux, en de M6 na een warme flip), de link-list niet.
+    dev::write8(at(m.base, 0xd3), 0);
     // SAFETY: zie hierboven.
     let e = unsafe { Rtl8126::new(m.base, m.dma, DMA_NEED, now) }.err();
     assert!(
         matches!(
             e,
             Some(Error::Timeout {
-                what: "rx/tx fifo empty",
+                what: "link list ready (1)",
                 ..
             })
         ),

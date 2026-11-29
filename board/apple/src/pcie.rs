@@ -931,7 +931,7 @@ mod tests {
         assert_eq!(recipe(m4), Some(T8132));
         assert_eq!(recipe(m6), Some(T8152));
         assert_eq!(recipe(next), None);
-        assert!(T8152.aura && !T8132.aura);
+        const { assert!(T8152.aura && !T8132.aura) };
         // De M4 blijft wat op 29-08 bewezen is.
         assert_eq!(
             (T8132.shared_regs, T8132.idx_phy_ip, T8132.idx_axi),

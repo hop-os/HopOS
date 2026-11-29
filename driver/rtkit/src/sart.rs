@@ -22,17 +22,18 @@ use dev::{Pa, Reg};
 
 /// Het aantal vensters.
 pub const ENTRIES: usize = 16;
-/// De variant die deze module kent.
+/// De variant van de M1 tot de M4.
 pub const VERSION: u32 = 3;
+/// De variant van de M6 (`sart-version = 4`, aura `src/sart.c` SARTv4):
+/// dezelfde drie velden per venster, PADDR en SIZE verder naar achteren.
+pub const VERSION4: u32 = 4;
 
-/// Het registerblok van SART v3.
+/// Het registerblok van SART v3: vlaggen (0 = leeg), fysiek adres >> 12 en
+/// grootte >> 12, elk een rij van [`ENTRIES`].
 #[repr(C)]
 struct Regs {
-    /// Vlaggen per venster; 0 = leeg.
     config: [Reg<u32>; ENTRIES],
-    /// Fysiek adres >> 12.
     paddr: [Reg<u32>; ENTRIES],
-    /// Grootte >> 12.
     size: [Reg<u32>; ENTRIES],
 }
 
@@ -42,8 +43,18 @@ const _: () = {
     assert!(offset_of!(Regs, size) == 0x80);
 };
 
-/// Hoeveel het board moet mappen.
-pub const MMIO_LEN: u64 = size_of::<Regs>() as u64;
+/// Waar PADDR en SIZE beginnen, per variant.
+const fn layout(version: u32) -> Option<(u64, u64)> {
+    match version {
+        VERSION => Some((0x40, 0x80)),
+        VERSION4 => Some((0x60, 0xc0)),
+        _ => None,
+    }
+}
+
+/// Hoeveel het board moet mappen (de grootste variant, v4).
+pub const MMIO_LEN: u64 = 0xc0 + 4 * ENTRIES as u64;
+const _: () = assert!(MMIO_LEN >= size_of::<Regs>() as u64);
 
 const SHIFT: u32 = 12;
 const GRAIN: u64 = 1 << SHIFT;
@@ -80,7 +91,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::Version(v) => write!(f, "sart: version {v}, only {VERSION} is known"),
+            Self::Version(v) => write!(
+                f,
+                "sart: version {v}, only {VERSION} and {VERSION4} are known"
+            ),
             Self::Unaligned { pa, size } => {
                 write!(f, "sart: window {size:#x} at {pa:#x} not on 4 KB")
             }
@@ -98,6 +112,8 @@ impl fmt::Display for Error {
 /// De SART van één coprocessor.
 pub struct Sart {
     base: Pa,
+    paddr: u64,
+    size: u64,
 }
 
 impl Sart {
@@ -108,15 +124,16 @@ impl Sart {
     /// `base` is het SART-blok uit de ADT, gemapt als Device voor minstens
     /// [`MMIO_LEN`] bytes en voor altijd.
     pub unsafe fn new(base: Pa, version: u32) -> Result<Self, Error> {
-        if version != VERSION {
+        let Some((paddr, size)) = layout(version) else {
             return Err(Error::Version(version));
-        }
-        Ok(Self { base })
+        };
+        Ok(Self { base, paddr, size })
     }
 
-    fn regs(&self) -> &'static Regs {
-        // SAFETY: de voorwaarde van `new`.
-        unsafe { dev::regs(self.base) }
+    /// Het register van venster `i` in de rij op `row`.
+    fn reg(&self, row: u64, i: usize) -> &'static Reg<u32> {
+        // SAFETY: de voorwaarde van `new`: row + 4 * i < MMIO_LEN.
+        unsafe { dev::regs(Pa(self.base.0 + row + 4 * i as u64)) }
     }
 
     /// Opent een venster voor de coprocessor op `[pa, pa + size)` en geeft
@@ -134,8 +151,17 @@ impl Sart {
         let (Ok(p), Ok(s)) = (u32::try_from(pa.0 >> SHIFT), u32::try_from(size >> SHIFT)) else {
             return Err(Error::TooHigh { pa: e.0, size: e.1 });
         };
-        let r = self.regs();
-        let entries = || r.config.iter().zip(&r.paddr).zip(&r.size).enumerate();
+        let entries = || {
+            (0..ENTRIES).map(|i| {
+                (
+                    i,
+                    (
+                        (self.reg(0, i), self.reg(self.paddr, i)),
+                        self.reg(self.size, i),
+                    ),
+                )
+            })
+        };
         for (i, ((c, ep), es)) in entries() {
             if c.read() != 0 && ep.read() == p && es.read() == s {
                 return Ok(i);

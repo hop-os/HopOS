@@ -43,6 +43,8 @@ pub(crate) struct Exec {
 #[derive(Default)]
 pub(crate) struct Ctl {
     pub(crate) regs: Pa,
+    /// Waar de admin-queue-registers staan, boven hun gewone plek (de M6).
+    pub(crate) qshift: u64,
     pub(crate) disk: Vec<u8>,
     /// De blokmaat van de schijf (LBADS) en de MDTS van de identify.
     pub(crate) lbads: u8,
@@ -108,8 +110,8 @@ fn tick(c: &mut Ctl) {
     if rdy && csts & CSTS_RDY == 0 {
         // Bij het aanzetten komen de admin-queues.
         c.q[0] = Some(FakeQ {
-            sq: Pa(lo_hi(r.add(0x28))),
-            cq: Pa(lo_hi(r.add(0x30))),
+            sq: Pa(lo_hi(r.add(c.qshift + 0x28))),
+            cq: Pa(lo_hi(r.add(c.qshift + 0x30))),
             seen: 0,
             tail: 0,
             phase: true,

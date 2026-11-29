@@ -260,6 +260,22 @@ fn sart_window_lands_in_a_free_entry() {
 }
 
 #[test]
+fn sart_v4_writes_its_own_rows() {
+    // aura SARTv4: CONFIG 0x00, PADDR 0x60, SIZE 0xc0 (de M6).
+    let mut regs = vec![0u32; (sart::MMIO_LEN / 4) as usize];
+    let base = Pa(regs.as_mut_ptr() as usize as u64);
+    // SAFETY: het blok ligt in RAM dat de test overleeft.
+    let mut s = unsafe { sart::Sart::new(base, sart::VERSION4) }.unwrap();
+    regs[0] = 0xff;
+    assert_eq!(s.allow(Pa(0x8_0000_0000), 0x40_0000), Ok(1));
+    assert_eq!(
+        (regs[1], regs[0x60 / 4 + 1], regs[0xc0 / 4 + 1]),
+        (0xff, 0x80_0000, 0x400)
+    );
+    assert_eq!(regs[16 + 1], 0, "niet op de v3-plek");
+}
+
+#[test]
 fn sart_refuses_full_unaligned_and_other_versions() {
     let (mut regs, mut s) = sart_block();
     assert!(matches!(

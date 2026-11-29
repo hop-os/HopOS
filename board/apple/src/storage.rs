@@ -161,7 +161,8 @@ fn wire_lines(ints: &[u8], disk: &mut Disk) -> Result<(), Error> {
 /// Eén poging: de mailbox, de controller, en `start`. Weigert `start`, dan
 /// gaat de coprocessor eerst netjes in slaap (m1n1's volgorde: slaap, dán
 /// de power-reset).
-fn open(asc: u64, nvmmu: u64, nvme: u64, secure_bar: bool) -> Result<Disk, &'static str> {
+fn open(asc: u64, nvmmu: u64, nvme: u64, secure: (bool, bool)) -> Result<Disk, &'static str> {
+    let (secure_bar, secure_regs) = secure;
     // SAFETY: `asc` is `/arm-io/ans` reg[0] (GEMETEN 29-08: 0x4_8160_0000),
     // onder 512 GB en dus Device-gemapt; ANS_POOL is van deze coprocessor
     // alleen, Normal-NC, en staat in het SART-venster dat `probe_disk` net
@@ -174,6 +175,7 @@ fn open(asc: u64, nvmmu: u64, nvme: u64, secure_bar: bool) -> Result<Disk, &'sta
         dma: Pa(ANS_DMA.0),
         dma_size: ANS_DMA.1,
         secure_bar,
+        secure_regs,
     };
     // SAFETY: de NVMe- en NVMMU-vensters komen uit de ADT (reg[9] en reg[3])
     // en zijn Device-gemapt; ANS_DMA is van deze driver alleen, Normal-NC,
@@ -214,6 +216,8 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
         n => n,
     };
     let secure_bar = t.prop(node, "nvme-secure-bar").is_some();
+    // De M6: de queue-registers 0x4000 hoger (aura, driver/nvme apple.rs).
+    let secure_regs = t.prop(node, "nvme-secure-reg-layout").is_some();
     let (sart, _) = t
         .reg("/arm-io/sart-ans", 0)
         .ok_or(Error::Disk("no /arm-io/sart-ans"))?;
@@ -222,7 +226,7 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
         .and_then(|s| t.u32(s, "sart-version"))
         .unwrap_or(driver_rtkit::sart::VERSION);
     println!(
-        "disk: ans {asc:#x} nvmmu {nvmmu:#x} nvme {nvme:#x} sart {sart:#x} (v{version}) secure-bar {secure_bar}"
+        "disk: ans {asc:#x} nvmmu {nvmmu:#x} nvme {nvme:#x} sart {sart:#x} (v{version}) secure-bar {secure_bar} secure-regs {secure_regs}"
     );
     if asc == 0 || nvme == 0 {
         return Err(Error::Disk("ans reg windows missing"));
@@ -236,7 +240,7 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
             Error::Disk("SART would not open a window for the queues")
         })?;
 
-    let mut disk = match open(asc, nvmmu, nvme, secure_bar) {
+    let mut disk = match open(asc, nvmmu, nvme, (secure_bar, secure_regs)) {
         Ok(d) => d,
         Err(why) => {
             crate::serror_check("the first ANS open");
@@ -247,7 +251,7 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
             }
             dev::delay(now, 100_000_000);
             crate::serror_check("the ANS reset");
-            open(asc, nvmmu, nvme, secure_bar).map_err(Error::Disk)?
+            open(asc, nvmmu, nvme, (secure_bar, secure_regs)).map_err(Error::Disk)?
         }
     };
     let mut block = [0u8; 4096];

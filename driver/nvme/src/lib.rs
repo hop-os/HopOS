@@ -467,6 +467,12 @@ pub trait Transport {
     fn service(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
+
+    /// Waar AQA, ASQ en ACQ staan, ten opzichte van hun gewone plek (0x24):
+    /// de M6 (`nvme-secure-reg-layout`) schuift ze 0x4000 op.
+    fn queue_shift(&self) -> u64 {
+        0
+    }
 }
 
 /// Eén SQ/CQ-paar met zijn zijtabel en de poll-staat.
@@ -735,10 +741,13 @@ impl<T: Transport> Nvme<T> {
         self.admin = Queue::new(self.dma, 0);
         self.io = Queue::new(self.dma, 1);
         let r = self.regs();
+        // SAFETY: de voorwaarde van de constructor: het venster dekt ook de
+        // verschoven queue-registers (alleen aqa..acq worden geraakt).
+        let qr: &Regs = unsafe { dev::regs(self.base.add(self.x.queue_shift())) };
         let q = u32::from(Q_ENTRIES - 1);
-        r.aqa.write((q << 16) | q);
-        write_lo_hi(&r.asq, self.admin.sq.0);
-        write_lo_hi(&r.acq, self.admin.cq.0);
+        qr.aqa.write((q << 16) | q);
+        write_lo_hi(&qr.asq, self.admin.sq.0);
+        write_lo_hi(&qr.acq, self.admin.cq.0);
         dev::mb();
         r.cc.write(cc);
         self.wait_ready(true)?;

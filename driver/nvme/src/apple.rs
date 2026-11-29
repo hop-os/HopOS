@@ -144,7 +144,20 @@ const _: () = {
 };
 
 /// Hoeveel van het NVMe-venster het board moet mappen.
-pub const MMIO_LEN: u64 = size_of::<Regs>() as u64;
+pub const MMIO_LEN: u64 = {
+    let r = size_of::<Regs>() as u64;
+    if r > SECURE_LINEAR_SQ_CTRL + 4 {
+        r
+    } else {
+        SECURE_LINEAR_SQ_CTRL + 4
+    }
+};
+
+/// `nvme-secure-reg-layout` (de M6, aura `src/nvme.c`): AQA/ASQ/ACQ, de
+/// I/O-queue-bases en MAX_PEND staan 0x4000 hoger, LINEAR_SQ_CTRL op
+/// 0x2813c; CC/CSTS, BOOT_STATUS, de deurbellen en de NVMMU blijven.
+pub const SECURE_QREG_SHIFT: u64 = 0x4000;
+const SECURE_LINEAR_SQ_CTRL: u64 = 0x2813c;
 /// Hoeveel van het NVMMU-venster het board moet mappen.
 pub const NVMMU_LEN: u64 = size_of::<Nvmmu>() as u64;
 
@@ -188,6 +201,10 @@ pub struct Config {
     /// De ADT-vlag `nvme-secure-bar` (M4): dan wil de controller de
     /// I/O-queue-bases nog eens in NVME_IOQ_CQES/CMDS, of hij crasht.
     pub secure_bar: bool,
+    /// De ADT-vlag `nvme-secure-reg-layout` (de M6): de queue-registers
+    /// verschoven ([`SECURE_QREG_SHIFT`]), en de I/O-queue-bases ook hier
+    /// nog eens, zoals bij `secure_bar` (aura: NVME_T8132).
+    pub secure_regs: bool,
 }
 
 /// Het transport van de ANS: de vensters, de coprocessor, en het bruikbare
@@ -207,6 +224,26 @@ impl<C: Coprocessor> Apple<C> {
         // SAFETY: de voorwaarde van `Nvme::new`: het NVMe-venster is gemapt
         // voor MMIO_LEN bytes.
         unsafe { dev::regs(self.cfg.nvme) }
+    }
+
+    /// De registers die de M6 verschuift (ioq_cmds, ioq_cqes, max_pend).
+    fn qregs(&self) -> &'static Regs {
+        let shift = if self.cfg.secure_regs {
+            SECURE_QREG_SHIFT
+        } else {
+            0
+        };
+        // SAFETY: als `regs`; de geraakte velden liggen onder MMIO_LEN.
+        unsafe { dev::regs(self.cfg.nvme.add(shift)) }
+    }
+
+    fn linear_sq_ctrl(&self) -> &'static Reg<u32> {
+        if self.cfg.secure_regs {
+            // SAFETY: als `regs`; 0x2813c ligt onder MMIO_LEN.
+            unsafe { dev::regs(self.cfg.nvme.add(SECURE_LINEAR_SQ_CTRL)) }
+        } else {
+            &self.regs().linear_sq_ctrl
+        }
     }
 
     fn nvmmu(&self) -> &'static Nvmmu {
@@ -256,6 +293,14 @@ impl<C: Coprocessor> Transport for Apple<C> {
 
     fn service(&mut self) -> Result<(), C::Error> {
         self.cop.service().map_err(Error::Transport)
+    }
+
+    fn queue_shift(&self) -> u64 {
+        if self.cfg.secure_regs {
+            SECURE_QREG_SHIFT
+        } else {
+            0
+        }
     }
 }
 
@@ -323,8 +368,9 @@ impl<C: Coprocessor> Nvme<Apple<C>> {
         // TCB-tabellen liggen): vóór het inschakelen.
         let q = u32::from(Q_ENTRIES - 1);
         let m = self.x.nvmmu();
-        a.linear_sq_ctrl.update(|v| v | LINEAR_SQ_EN);
-        a.max_pend.write((q << 16) | q);
+        let qa = self.x.qregs();
+        self.x.linear_sq_ctrl().update(|v| v | LINEAR_SQ_EN);
+        qa.max_pend.write((q << 16) | q);
         m.num.write(q);
         write_lo_hi(&m.asq_base, self.admin.side.0);
         write_lo_hi(&m.iosq_base, self.io.side.0);
@@ -336,12 +382,12 @@ impl<C: Coprocessor> Nvme<Apple<C>> {
         // maten komt niet ready; m1n1 wist daarom alleen SHN en zet EN.
         self.enable((r.cc.read() & !CC_SHN_MASK) | CC_EN)?;
         self.create_io_queues()?;
-        if self.x.cfg.secure_bar {
+        if self.x.cfg.secure_bar || self.x.cfg.secure_regs {
             // M4 (`nvme-secure-bar`): zonder deze twee crasht de coprocessor
             // met een crashlog waarin de I/O-queues op nul staan (m1n1,
             // NVME_T8132).
-            write_lo_hi(&a.ioq_cqes, self.io.cq.0);
-            write_lo_hi(&a.ioq_cmds, self.io.sq.0);
+            write_lo_hi(&qa.ioq_cqes, self.io.cq.0);
+            write_lo_hi(&qa.ioq_cmds, self.io.sq.0);
             dev::mb();
         }
         self.capacity_from_gpt()?;
@@ -580,7 +626,7 @@ mod tests {
                 }
                 dev::write32(c.regs.add(db), NOTHING);
                 let sq = if qi == 0 {
-                    Pa(lo_hi(c.regs.add(0x28)))
+                    Pa(lo_hi(c.regs.add(c.qshift + 0x28)))
                 } else {
                     c.q[1].unwrap().sq
                 };
@@ -634,6 +680,10 @@ mod tests {
     }
 
     fn machine_ans(secure_bar: bool, gpt: bool) -> Machine {
+        machine_ans_with(secure_bar, false, gpt)
+    }
+
+    fn machine_ans_with(secure_bar: bool, secure_regs: bool, gpt: bool) -> Machine {
         let m = machine(MMIO_LEN, DMA_ALIGN);
         let mut mmu = vec![0u64; NVMMU_LEN as usize / 8 + 1];
         let base = Pa(mmu.as_mut_ptr() as usize as u64);
@@ -658,6 +708,7 @@ mod tests {
                 h[48..56].copy_from_slice(&USABLE.1.to_le_bytes());
             }
             c.hook = Some(ans);
+            c.qshift = if secure_regs { SECURE_QREG_SHIFT } else { 0 };
             c.ready_if = Some(|c, cc| c.booted && (cc >> 16) & 0xf == 7);
         });
         let cfg = Config {
@@ -666,6 +717,7 @@ mod tests {
             dma: m.dma,
             dma_size: DMA_NEED,
             secure_bar,
+            secure_regs,
         };
         Machine {
             _m: m,
@@ -737,6 +789,28 @@ mod tests {
         let m = machine_ans(false, true);
         let _a = up(&m);
         assert_eq!(lo_hi(m.cfg.nvme.add(0x1200)), 0);
+    }
+
+    #[test]
+    fn the_m6_layout_moves_the_queue_registers() {
+        // aura `src/nvme.c`, nvme-secure-reg-layout: AQA/ASQ/ACQ, de
+        // I/O-queue-bases en MAX_PEND 0x4000 hoger, LINEAR_SQ_CTRL op
+        // 0x2813c; en de schijf leest gewoon.
+        let m = machine_ans_with(false, true, true);
+        let mut a = up(&m);
+        let r = m.cfg.nvme;
+        assert_ne!(lo_hi(r.add(0x4028)), 0, "ASQ op 0x4028");
+        assert_eq!(lo_hi(r.add(0x28)), 0, "ASQ niet op de oude plek");
+        assert_eq!(dev::read32(r.add(0x4024)), (63 << 16) | 63);
+        assert_eq!(dev::read32(r.add(0x5210)), (63 << 16) | 63);
+        assert_eq!(dev::read32(r.add(0x1210)), 0);
+        assert_eq!(dev::read32(r.add(0x2813c)) & 1, 1);
+        assert_eq!(dev::read32(r.add(0x24908)), 0);
+        assert_eq!(lo_hi(r.add(0x5200)), m.cfg.dma.0 + 0x1_0000);
+        assert_eq!(lo_hi(r.add(0x5208)), m.cfg.dma.0 + 0x1_4000);
+        a.set_window(10, 5).unwrap();
+        let mut buf = vec![0u8; BLOCK as usize];
+        a.read_at(7, &mut buf).unwrap();
     }
 
     #[test]

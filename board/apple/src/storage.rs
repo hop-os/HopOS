@@ -123,16 +123,30 @@ static ANS_LINES: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 /// dicht tot [`AnsRtkit::service`]. Geen stilte-toets (zie hieronder). De
 /// volgorde is die van de M1; op de M4 (08-11) gaf de ADT er vijf (1005 is
 /// woord 3, 1018 de laatste).
-fn wire_lines(ints: &[u8], disk: &mut Disk) -> Result<(), Error> {
+///
+/// De M6 (ascwrap-v8, aurora `t8152-j873-nvme.dtsi`): vier woorden, de
+/// postoffice heeft er twee (send-empty, recv-not-empty: woord 1), en de
+/// NVMe staat op `nvme-interrupt-idx` (3: lijn 1349).
+fn wire_lines(
+    ints: &[u8],
+    postoffice: bool,
+    nvme_idx: Option<u32>,
+    disk: &mut Disk,
+) -> Result<(), Error> {
     let word = |i: usize| {
         let w = ints.get(i * 4..i * 4 + 4)?;
         Some(u32::from_le_bytes(w.try_into().ok()?))
     };
     let n = ints.len() / 4;
-    let (Some(mbox), Some(nvme)) = (word(3), n.checked_sub(1).and_then(word)) else {
-        return Err(Error::Irq("/arm-io/ans has fewer than four interrupts"));
+    let mbox_word = if postoffice { 1 } else { 3 };
+    let nvme_word = match nvme_idx {
+        Some(i) => usize::try_from(i).ok(),
+        None => n.checked_sub(1),
     };
-    if n < 5 {
+    let (Some(mbox), Some(nvme)) = (word(mbox_word), nvme_word.and_then(word)) else {
+        return Err(Error::Irq("/arm-io/ans: no mailbox or NVMe interrupt"));
+    };
+    if !postoffice && nvme_idx.is_none() && n < 5 {
         return Err(Error::Irq("/arm-io/ans has fewer than five interrupts"));
     }
     // Beide lijnen aan, zonder stilte-toets: de ANS2 van de M4 laat de
@@ -152,8 +166,8 @@ fn wire_lines(ints: &[u8], disk: &mut Disk) -> Result<(), Error> {
     })?;
     disk.set_irq(&DISK_BELL);
     println!(
-        "disk: ans on AIC lines {mbox} (mailbox recv) and {nvme} (NVMe), words 3 and {} of {n} HOPOS_ANS_IRQ",
-        n - 1
+        "disk: ans on AIC lines {mbox} (mailbox recv) and {nvme} (NVMe), words {mbox_word} and {} of {n} HOPOS_ANS_IRQ",
+        nvme_word.unwrap_or(0)
     );
     Ok(())
 }
@@ -328,7 +342,10 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
         first + count - 1,
         (count * ans::BLOCK) >> 20
     );
-    wire_lines(t.prop(node, "interrupts").unwrap_or(&[]), &mut disk)?;
+    // Alleen op de M6 gemeten; de M4 houdt zijn laatste woord (1018).
+    let nvme_idx = postoffice.and(t.u32(node, "nvme-interrupt-idx"));
+    let ints = t.prop(node, "interrupts").unwrap_or(&[]);
+    wire_lines(ints, postoffice.is_some(), nvme_idx, &mut disk)?;
     Ok(Some(disk))
 }
 

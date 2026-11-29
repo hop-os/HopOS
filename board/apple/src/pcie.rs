@@ -1022,6 +1022,9 @@ pub fn dart_report() {
             }
         }
     }
+    if w == 0 {
+        return;
+    }
     println!(
         "apcie: dart {:#x} errors: {} HOPOS_APCIE_DART",
         e.dart,

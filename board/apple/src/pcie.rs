@@ -148,6 +148,10 @@ pub struct Recipe {
     /// Meten en kandidaten proberen bij de PHY-klokken ([`probe_phy`]): een
     /// recept dat nog op geen ijzer bewezen is.
     probe: bool,
+    /// De M6-weg ([`init_t8152`], [`link_up_t8152`]): iBoot laat de RC aan
+    /// en alleen de AUS5-PHY dicht; de poort gaat zoals Linux' pcie-apple
+    /// van aurora-silicon hem opzet.
+    aura: bool,
 }
 
 /// De M4 (`apcie,t8132`).
@@ -162,6 +166,7 @@ pub const T8132: Recipe = Recipe {
     phy_run: 0x200,
     power: &[],
     probe: false,
+    aura: false,
 };
 
 /// De M5 (`apcie,t8142`, m1n1 PR #747).
@@ -176,6 +181,7 @@ pub const T8142: Recipe = Recipe {
     phy_run: 1 << 27,
     power: &[],
     probe: false,
+    aura: false,
 };
 
 /// De M6 (`apcie,t8152`): m1n1 heeft er nog geen (27-11). De ADT van 29-11
@@ -193,6 +199,7 @@ pub const T8152: Recipe = Recipe {
     shared_regs: 10,
     power: &["APCIE_GP_AUS5", "APCIE_ST0_AUS5"],
     probe: true,
+    aura: true,
     ..T8142
 };
 
@@ -290,6 +297,9 @@ pub fn init(force: &str) -> Result<&'static str, Why> {
     let r = recipe(|c| fwinfo::compatible(&t, node, c), force).ok_or(
         "apcie: no recipe for this controller's compatible (m1n1 has none either); hopos.apcie=t8132|t8142 forces one",
     )?;
+    if r.aura {
+        return init_t8152(&t, &chain, r);
+    }
     let reg = |i: usize| t.reg_at(&chain, i).map_or(0, |r| r.0);
     let (config, rc, phy_ip, axi) = (
         reg(IDX_CONFIG),
@@ -416,6 +426,159 @@ fn bridge_name(p: usize) -> &'static str {
         "pci-bridge7",
     ];
     NAMES.get(p).copied().unwrap_or("")
+}
+
+// De M6 (t8152), afgekeken van aurora-silicon (29-11): hun loader
+// (`aura` src/j873.c `j873_pcie_prep`, J873g) en hun Linux
+// (`drivers/pci/controller/pcie-apple.c`, `t8152_hw`, `apple_pcie_setup_link`).
+const PHYPHY_CTL: u64 = 0x4;
+const PHYPHY_STAT: u64 = 0x8;
+/// PHYPHY + 4 bit 5: de AUS5-PHY staat dicht (zo laat iBoot hem achter).
+const PHYPHY_GATED: u32 = 1 << 5;
+const PHYPHY_UNGATE_REQ: u32 = 1 << 4;
+const PHYPHY_RUN: u32 = 1 << 21;
+const PHY_CMN_EN: u32 = 1 << 0;
+/// De RC zoals iBoot hem achterlaat: + 0x50 bit 0 aan, + 4 de lane-cfg.
+const RC_ENABLED: u64 = 0x50;
+const RC_LANE_CFG: u64 = 0x4;
+// De PHY van een poort (Linux `PHY_LANE_CFG`).
+const LANE_REFCLK0REQ: u32 = 1 << 0;
+const LANE_REFCLK1REQ: u32 = 1 << 1;
+const LANE_REFCLK0ACK: u32 = 1 << 2;
+const LANE_REFCLK1ACK: u32 = 1 << 3;
+const LANE_REFBUF_OFF: u32 = 1 << 4;
+const LANE_REFCLKEN: u32 = (1 << 9) | (1 << 10);
+/// Linux `PORT_T8152_PIPE_RST` (in PORT_T602X_PERST) en de status ernaast.
+const PORT_PIPE_RST: u32 = 1 << 16;
+const PORT_PIPE_RST_STS: u64 = 0xa8;
+/// De PHY van poort N: reg[2] + 0x10000 + 0x4000 * N (de tunables van de
+/// ADT en de reg-vensters per poort).
+const PORT_PHY_OFF: u64 = 0x1_0000;
+const PORT_PHY_STRIDE: u64 = 0x4000;
+
+/// De voorbereiding van de M6 (`j873_pcie_prep`): de PHY-tunables, de
+/// AUS5-PHY uit zijn gate, PHY-common aan, de lane-cfg uit de ADT in de RC
+/// (iBoot laat 0x103: alle lanes aan poort 0), en de DART-tunables van
+/// apcie0 en apcie2 zolang die DART's nog niets doen. De poort zelf komt in
+/// [`link_up_t8152`].
+fn init_t8152(t: &Adt<'_>, chain: &fw::adt::Chain, r: Recipe) -> Result<&'static str, Why> {
+    let node = chain.node();
+    let reg = |i: usize| t.reg_at(chain, i).map_or(0, |r| r.0);
+    let (rc, phy, phyphy) = (reg(IDX_RC), reg(IDX_PHY), reg(3));
+    if rc == 0 || phy == 0 || phyphy == 0 {
+        return Err("apcie: incomplete reg set on /arm-io/apcie");
+    }
+    let lane_cfg = t
+        .u32(node, "lane-cfg")
+        .ok_or("apcie: no lane-cfg in the ADT")?;
+    // De APCIE-domeinen: iBoot laat ze aan; aanzetten wat al aan staat kost
+    // niets en vangt een iBoot die het niet deed.
+    let named = Pmgr::open(*t).map_or(0, |p| p.power_on_named(r.power));
+    let rd = |a: u64| dev::read32(Pa(a));
+    step(format_args!(
+        "apcie: t8152: rc {rc:#x} [50]={:#x} [4]={:#x} phyphy {phyphy:#x} [4]={:#x} lane-cfg {lane_cfg:#x}, {named} named domain(s) HOPOS_APCIE_T8152",
+        rd(rc + RC_ENABLED),
+        rd(rc + RC_LANE_CFG),
+        rd(phyphy + PHYPHY_CTL)
+    ));
+    if rd(rc + RC_ENABLED) & 1 == 0 {
+        return Err("apcie: the root complex is not enabled by iBoot, not touching it");
+    }
+    if rd(rc + RC_LANE_CFG) == lane_cfg && rd(phyphy + PHYPHY_CTL) & PHYPHY_GATED == 0 {
+        return Ok("apcie: t8152: PHY already up");
+    }
+    let tuned = pmgr::tunables(t, node, "apcie-phy-tunables", phy).unwrap_or(0);
+    if rd(phyphy + PHYPHY_CTL) & PHYPHY_GATED != 0 {
+        rmw(phyphy + PHYPHY_CTL, 0, PHYPHY_UNGATE_REQ);
+        if !poll(
+            phyphy + PHYPHY_STAT,
+            PHYPHY_UNGATE_REQ,
+            PHYPHY_UNGATE_REQ,
+            250 * MS,
+        ) {
+            return Err("apcie: t8152: the AUS5 PHY did not report ready");
+        }
+        rmw(phyphy + PHYPHY_CTL, PHYPHY_GATED, 0);
+        rmw(phyphy, 0, PHYPHY_RUN);
+    }
+    rmw(phy + PHY_CMN_OFF, 0, PHY_CMN_EN);
+    dev::write32(Pa(rc + RC_LANE_CFG), lane_cfg);
+    dev::mb();
+    let mut darts = 0;
+    for d in ["/arm-io/dart-apcie0", "/arm-io/dart-apcie2"] {
+        if let (Some(n), Some((base, _))) = (t.path(d), t.reg(d, 0)) {
+            darts += pmgr::tunables(t, n, "dart-tunables-instance-0", base).unwrap_or(0);
+        }
+    }
+    crate::serror_check("apcie t8152: the PHY bring-up");
+    println!(
+        "apcie: t8152: PHY up, {tuned} PHY tunable(s), lane-cfg {lane_cfg:#x}, {darts} DART tunable(s), phyphy [4]={:#x} HOPOS_APCIE_T8152",
+        rd(phyphy + PHYPHY_CTL)
+    );
+    Ok("apcie: t8152: PHY up (the aurora-silicon recipe)")
+}
+
+/// De poort van de ethernet op de M6, zoals Linux' `apple_pcie_setup_link`
+/// met `t8152_hw`: APPCLK, PERST# vast, de referentieklok op de PHY van de
+/// poort (REFCLK0/1 met hun ack, REFBUF_OFF eraf, REFCLKEN), PERST# los,
+/// de PIPE-reset van de lanes los, PORT_STATUS, en dan de training.
+fn link_up_t8152(e: &Eth, timeout_ns: u64) -> Result<(), Why> {
+    let b = e.port_base;
+    if dev::read32(Pa(b + PORT_LINKSTS)) & 1 != 0 {
+        return Ok(());
+    }
+    let t = fwinfo::adt().ok_or("no device tree")?;
+    let phy = t
+        .reg("/arm-io/apcie", IDX_PHY)
+        .ok_or("apcie: no PHY block in the ADT")?
+        .0
+        + PORT_PHY_OFF
+        + PORT_PHY_STRIDE * u64::from(e.port);
+    let rd = |a: u64| dev::read32(Pa(a));
+    rmw(b + PORT_APPCLK, 0, 1);
+    gpio_set(e, e.perst_pin, false);
+    rmw(phy, 0, LANE_REFCLK0REQ);
+    if !poll(phy, LANE_REFCLK0ACK, LANE_REFCLK0ACK, 50 * MS) {
+        println!(
+            "apcie: t8152: port phy {phy:#x} lane cfg {:#x} HOPOS_APCIE_T8152",
+            rd(phy)
+        );
+        return Err("apcie: t8152: REFCLK0 not acknowledged");
+    }
+    rmw(phy, 0, LANE_REFCLK1REQ);
+    if !poll(phy, LANE_REFCLK1ACK, LANE_REFCLK1ACK, 50 * MS) {
+        return Err("apcie: t8152: REFCLK1 not acknowledged");
+    }
+    rmw(phy, LANE_REFBUF_OFF, 0);
+    dev::delay(now, 1_000);
+    rmw(phy, 0, LANE_REFCLKEN);
+    dev::delay(now, 200_000);
+    rmw(b + PORT_RESET_T602X, 0, 1);
+    gpio_set(e, e.perst_pin, true);
+    if !poll(b + PORT_PIPE_RST_STS, 0xf, 0xf, 20 * MS) && rd(b + PORT_PIPE_RST_STS) & 0xf == 0 {
+        println!(
+            "apcie: t8152: lanes stuck in PIPE reset, sts {:#x} perst {:#x} HOPOS_APCIE_T8152",
+            rd(b + PORT_PIPE_RST_STS),
+            rd(b + PORT_RESET_T602X)
+        );
+        return Err("apcie: t8152: lanes stuck in PIPE reset");
+    }
+    rmw(b + PORT_RESET_T602X, PORT_PIPE_RST, 0);
+    dev::delay(now, 100 * MS);
+    if !poll(b + PORT_STATUS, 1, 1, 250 * MS) {
+        return Err("apcie: t8152: port not ready");
+    }
+    dev::write32(Pa(b + PORT_LTSSMCTL), 1);
+    dev::mb();
+    if !poll(b + PORT_LINKSTS, 1, 1, timeout_ns) {
+        println!(
+            "apcie: t8152: no link, LINKSTS {:#x} HOPOS_APCIE_T8152",
+            rd(b + PORT_LINKSTS)
+        );
+        return Err("apcie: t8152: link did not come up");
+    }
+    println!("apcie: t8152: link up on port {} HOPOS_APCIE_T8152", e.port);
+    Ok(())
 }
 
 /// Een kaart van elk reg-venster van de apcie, alleen gewaakte reads
@@ -672,6 +835,9 @@ fn gpio_set(e: &Eth, pin: u64, v: bool) {
 /// (`t-refclk-to-perst`, `perst-to-config`: beide 100 ms).
 pub fn link_up(timeout_ns: u64) -> Result<(), Why> {
     let e = eth()?;
+    if crate::chip::CHIP.soc == "t8152" {
+        return link_up_t8152(e, timeout_ns);
+    }
     let b = e.port_base;
     if dev::read32(Pa(b + PORT_LINKSTS)) & 1 != 0 {
         return Ok(());

@@ -56,12 +56,15 @@ pub const VENDOR: u16 = 0x10ec;
 pub const DEVICE_8126: u16 = 0x8126;
 /// RTL8125B/D/CP/BP 2,5GbE (Orion O6N).
 pub const DEVICE_8125: u16 = 0x8125;
+/// Hetzelfde RTL8125CP-silicium (XID 0x708) onder id 8127 op de Mac mini
+/// M6 van aurora-silicon (`t8152-j873-ethernet.dtsi`); onze ioreg gaf 8125.
+pub const DEVICE_8127: u16 = 0x8127;
 
 /// Drijft deze driver `vendor:device`? Welke variant het is, beslist de
 /// chip-XID bij de reset.
 #[must_use]
 pub fn supported(vendor: u16, device: u16) -> bool {
-    vendor == VENDOR && (device == DEVICE_8126 || device == DEVICE_8125)
+    vendor == VENDOR && matches!(device, DEVICE_8126 | DEVICE_8125 | DEVICE_8127)
 }
 
 /// Hoeveel van BAR2 het board moet mappen.

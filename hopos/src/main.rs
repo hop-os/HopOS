@@ -438,13 +438,18 @@ fn setup(board: &'static Machine, el: u8, wd: watchdog::Armed) -> <Machine as Bo
         Some(l) => (Some((l.slots, l.cage)), Some(l.lease)),
         None => (None, None),
     };
+    // Bring-up over de debugkabel (`hopos.debugflip=1`): een NIC die na de
+    // flip niet opkomt is daar het experiment, geen bewoner die zijn net
+    // verliest; fataal zou de luisteraar van de volgende flip platleggen
+    // (de M6, 29-11).
+    let must_net = carried.is_some() && board.boot_param("hopos.debugflip") != "1";
     match board.probe_nic() {
         Ok(Some(nic)) => nic_up(exec, board, system, nic, carried),
-        Ok(None) if carried.is_some() => {
+        Ok(None) if must_net => {
             cpu::fatal!("net: the previous kernel had a NIC, this one has none")
         }
         Ok(None) => println!("net: no NIC on this board HOPOS_NIC_NONE"),
-        Err(e) if carried.is_some() => cpu::fatal!("net: {e} HOPOS_NIC_FAIL"),
+        Err(e) if must_net => cpu::fatal!("net: {e} HOPOS_NIC_FAIL"),
         Err(e) => println!(
             "net: {e}, no net on this boot: the watchdog guard resets the node HOPOS_NIC_FAIL"
         ),

@@ -345,7 +345,18 @@ impl<C: Coprocessor> Nvme<Apple<C>> {
         self.started = false;
         self.dead = false;
         self.window = None;
-        self.x.cop.boot().map_err(Error::Transport)?;
+        if let Err(e) = self.x.cop.boot() {
+            // Een coprocessor die midden in een gesprek zit (de M6 na een
+            // warme flip, 29-11: "no message while waiting for HELLO" met
+            // CSTS.RDY 1) antwoordt niet op het wekbericht. iBoot en aura
+            // laten hem stil achter; dat doen we hier zelf: slapen (AP
+            // quiesced, IOP sleep), en dan nog één keer wekken. Lukt het
+            // slapen niet, dan is de eerste fout het antwoord.
+            if self.x.cop.sleep().is_err() {
+                return Err(Error::Transport(e));
+            }
+            self.x.cop.boot().map_err(Error::Transport)?;
+        }
 
         // Dan wachten tot de NVMe-kant van de firmware er staat. Dit hoort ná
         // het gesprek: dat zet die kant opnieuw op, dus een OK van ervoor zegt

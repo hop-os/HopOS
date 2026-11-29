@@ -85,11 +85,6 @@ pub struct Eth {
     pub dart: u64,
     /// `/arm-io/gpio0`.
     pub gpio: u64,
-    /// Een SID die de DART zelf al omzeilt (`first-bypass-sid` van de
-    /// apcie-node, `bypass-N` op de DART): de RID gaat daarheen en de DART
-    /// wordt niet aangeraakt. `None` = de DART-streams zelf in bypass
-    /// zetten en de RID aan stream 0 (de M4, `dart,t8110`).
-    pub bypass_sid: Option<u32>,
     /// Een SID die de DART echt vertaalt, met een identity-map van de
     /// DMA-regio van de NIC (wint van `bypass_sid`). De M6: de DART van
     /// apcie2 neemt geen bypass aan (de bits blijven niet staan) en SID 16 is
@@ -125,7 +120,6 @@ pub const CHIP: Chip = Chip {
         perst_pin: 165,
         dart: 0x4_9200_0000,
         gpio: 0x3_9a00_0000,
-        bypass_sid: None,
         iommu_sid: None,
     }),
 };
@@ -175,7 +169,6 @@ pub const CHIP: Chip = Chip {
         perst_pin: 5,
         dart: 0x3_8a00_0000,
         gpio: 0x3_1a00_0000,
-        bypass_sid: Some(16),
         iommu_sid: Some(1),
     }),
 };

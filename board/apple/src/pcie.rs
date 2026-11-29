@@ -145,9 +145,6 @@ pub struct Recipe {
     /// PMGR-domeinen op naam, ouders eerst, naast `clock-gates` (de M6: die
     /// lijst is leeg, de domeinen heten `APCIE_*`).
     power: &'static [&'static str],
-    /// Meten en kandidaten proberen bij de PHY-klokken ([`probe_phy`]): een
-    /// recept dat nog op geen ijzer bewezen is.
-    probe: bool,
     /// De M6-weg ([`init_t8152`], [`link_up_t8152`]): iBoot laat de RC aan
     /// en alleen de AUS5-PHY dicht; de poort gaat zoals Linux' pcie-apple
     /// van aurora-silicon hem opzet.
@@ -165,22 +162,6 @@ pub const T8132: Recipe = Recipe {
     gen4_clear: false,
     phy_run: 0x200,
     power: &[],
-    probe: false,
-    aura: false,
-};
-
-/// De M5 (`apcie,t8142`, m1n1 PR #747).
-pub const T8142: Recipe = Recipe {
-    name: "t8142",
-    shared_regs: 8,
-    idx_phy_ip: 4,
-    idx_axi: 5,
-    phy_off: 0x2_0000,
-    refclk_wait: true,
-    gen4_clear: true,
-    phy_run: 1 << 27,
-    power: &[],
-    probe: false,
     aura: false,
 };
 
@@ -196,28 +177,17 @@ pub const T8142: Recipe = Recipe {
 /// De bladeren aan, ouders eerst, zet de hele keten aan.
 pub const T8152: Recipe = Recipe {
     name: "t8152",
-    shared_regs: 10,
     power: &["APCIE_GP_AUS5", "APCIE_ST0_AUS5"],
-    probe: true,
     aura: true,
-    ..T8142
+    // De rest is van de algemene weg, die de M6 niet neemt.
+    ..T8132
 };
 
-/// Het recept bij de compatible van `/arm-io/apcie`, of wat `hopos.apcie`
-/// afdwingt (`t8132`, `t8142`, `t8152`): op een chip zonder recept is
-/// proberen een keuze van de mens, niet van de kern.
+/// Het recept bij de compatible van `/arm-io/apcie`.
 #[must_use]
-pub fn recipe(compatible: impl Fn(&str) -> bool, force: &str) -> Option<Recipe> {
-    match force {
-        "t8132" => return Some(T8132),
-        "t8142" => return Some(T8142),
-        "t8152" => return Some(T8152),
-        _ => {}
-    }
+pub fn recipe(compatible: impl Fn(&str) -> bool) -> Option<Recipe> {
     if compatible("apcie,t8132") {
         Some(T8132)
-    } else if compatible("apcie,t8142") {
-        Some(T8142)
     } else if compatible("apcie,t8152") {
         Some(T8152)
     } else {
@@ -285,7 +255,7 @@ pub type Why = &'static str;
 /// onder de loader), dan blijft alles staan: de bring-up twee keer doen zou
 /// een werkende link neerhalen. Geeft de bootregel. `force` is
 /// `hopos.apcie` ([`recipe`]).
-pub fn init(force: &str) -> Result<&'static str, Why> {
+pub fn init() -> Result<&'static str, Why> {
     let e = eth()?;
     let root = dev::read32(Pa(e.ecam));
     if root != u32::MAX && root != 0 {
@@ -294,9 +264,8 @@ pub fn init(force: &str) -> Result<&'static str, Why> {
     let t = fwinfo::adt().ok_or("no device tree")?;
     let chain = t.trace("/arm-io/apcie").ok_or("no /arm-io/apcie")?;
     let node = chain.node();
-    let r = recipe(|c| fwinfo::compatible(&t, node, c), force).ok_or(
-        "apcie: no recipe for this controller's compatible (m1n1 has none either); hopos.apcie=t8132|t8142 forces one",
-    )?;
+    let r = recipe(|c| fwinfo::compatible(&t, node, c))
+        .ok_or("apcie: no recipe for this controller's compatible")?;
     if r.aura {
         return init_t8152(&t, &chain, r);
     }
@@ -356,13 +325,7 @@ pub fn init(force: &str) -> Result<&'static str, Why> {
 
     // 3. De PHY: twee klokken, dan uit reset. Op een chip zonder bewezen
     // recept (de M6) eerst een meting en dan de kandidaten na elkaar.
-    let phy = if r.probe {
-        survey_windows(&t, &chain, nregs);
-        probe_phy(phy_blk, phy, phy_cmn, rc)?
-    } else {
-        phy_clocks(phy)?;
-        phy
-    };
+    phy_clocks(phy)?;
     rmw(phy + PHY_CTRL, PHY_RESET_T8132, 0);
     dev::delay(now, MS);
     rmw(phy + 4, 0, 0x01);
@@ -579,116 +542,6 @@ fn link_up_t8152(e: &Eth, timeout_ns: u64) -> Result<(), Why> {
     }
     println!("apcie: t8152: link up on port {} HOPOS_APCIE_T8152", e.port);
     Ok(())
-}
-
-/// Een kaart van elk reg-venster van de apcie, alleen gewaakte reads
-/// (`HOPOS_APCIE_MAP`): per venster de woorden die leesbaar en niet nul
-/// zijn, met een stap die bij de maat past (een klein venster per woord,
-/// een groot per 4 KiB). Ronde 7 van de M6 (29-11): +0x20000 leeft maar
-/// neemt CLK0REQ niet aan; waar zit de klokaanvraag dan?
-fn survey_windows(t: &Adt<'_>, chain: &fw::adt::Chain, nregs: usize) {
-    let g = cpu::vectors::guarded_read32;
-    for i in 1..nregs.min(12) {
-        let Some((base, size)) = t.reg_at(chain, i) else {
-            continue;
-        };
-        let step: u64 = if size <= 0x4000 { 4 } else { 0x1000 };
-        let mut line = [(0u64, 0u32); 6];
-        let (mut n, mut aborts, mut zeros) = (0usize, 0u32, 0u32);
-        let mut off = 0;
-        while off < size.min(0x80_0000) {
-            match g(base + off) {
-                None => aborts += 1,
-                Some(0) => zeros += 1,
-                Some(v) => {
-                    if let Some(slot) = line.get_mut(n) {
-                        *slot = (off, v);
-                    }
-                    n += 1;
-                    if n == line.len() {
-                        println!(
-                            "apcie: map: reg[{i}] {base:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} +{:#x}={:#x} HOPOS_APCIE_MAP",
-                            line[0].0,
-                            line[0].1,
-                            line[1].0,
-                            line[1].1,
-                            line[2].0,
-                            line[2].1,
-                            line[3].0,
-                            line[3].1,
-                            line[4].0,
-                            line[4].1,
-                            line[5].0,
-                            line[5].1
-                        );
-                        n = 0;
-                    }
-                }
-            }
-            off += step;
-        }
-        for (o, v) in line.iter().take(n) {
-            println!("apcie: map: reg[{i}] {base:#x} +{o:#x}={v:#x} HOPOS_APCIE_MAP");
-        }
-        println!(
-            "apcie: map: reg[{i}] {base:#x}+{size:#x} step {step:#x}: {aborts} abort(s), {zeros} zero(s) HOPOS_APCIE_MAP"
-        );
-    }
-    crate::serror_check("apcie map");
-}
-
-/// De PHY-klokken op een chip zonder bewezen recept (de M6, 29-11). Ronde 5:
-/// CLK0 kwam op reg[2] + 0x20000 niet binnen 50 ms, met de APCIE-domeinen
-/// aan en de referentieklok op 100 MHz. Ronde 6: een gewone lees van
-/// reg[2] + 0 gaf een synchrone abort (dat woord bestaat niet; de
-/// tunables raken alleen +0x10000/+0x14000/+0x18000, de PHY per poort, en
-/// +0x20000). Daarom nu alleen `cpu::vectors::guarded_read32`: eerst een
-/// kaart van wat leesbaar is, dan de aanvraag op `phy` met 500 ms, elk met
-/// een regel (`HOPOS_APCIE_PROBE`). Geeft `phy` als beide klokken
-/// bevestigden.
-fn probe_phy(blk: u64, phy: u64, cmn: u64, rc: u64) -> Result<u64, Why> {
-    let g = cpu::vectors::guarded_read32;
-    let show = |v: Option<u32>| v.map_or(u64::MAX, u64::from);
-    for (name, base) in [
-        ("blk", blk),
-        ("cmn", cmn),
-        ("blk+8000", blk + 0x8000),
-        ("phy0", blk + 0x1_0000),
-        ("phy1", blk + 0x1_4000),
-        ("phy2", blk + 0x1_8000),
-        ("phy", phy),
-        ("phy+4000", phy + 0x4000),
-        ("rc", rc),
-        ("rc+50", rc + 0x50),
-    ] {
-        println!(
-            "apcie: probe: {name} {base:#x}: {:#x} {:#x} {:#x} {:#x} (ffffffffffffffff = abort) HOPOS_APCIE_PROBE",
-            show(g(base)),
-            show(g(base + 4)),
-            show(g(base + 8)),
-            show(g(base + 0xc))
-        );
-    }
-    crate::serror_check("apcie probe: the read map");
-    let before = g(phy + PHY_CTRL).ok_or("apcie: the PHY control word aborts")?;
-    rmw(phy + PHY_CTRL, 0, PHY_CLK0REQ);
-    let ack0 = poll(phy + PHY_CTRL, PHY_CLK0ACK, PHY_CLK0ACK, 500 * MS);
-    let mid = show(g(phy + PHY_CTRL));
-    let ack1 = ack0 && {
-        rmw(phy + PHY_CTRL, 0, PHY_CLK1REQ);
-        poll(phy + PHY_CTRL, PHY_CLK1ACK, PHY_CLK1ACK, 500 * MS)
-    };
-    let serr = crate::serror_check("apcie probe: the PHY clock request");
-    println!(
-        "apcie: probe: phy {phy:#x} CTRL {before:#x} -> {mid:#x} -> {:#x}, clk0 {ack0} clk1 {ack1}, serror {serr} HOPOS_APCIE_PROBE",
-        show(g(phy + PHY_CTRL))
-    );
-    if ack0 && ack1 {
-        Ok(phy)
-    } else {
-        rmw(phy + PHY_CTRL, PHY_CLK0REQ | PHY_CLK1REQ, 0);
-        Err("apcie: the PHY did not acknowledge its clocks (see the probe lines)")
-    }
 }
 
 /// Vraagt de twee PHY-klokken aan en wacht op elke bevestiging.
@@ -973,92 +826,10 @@ fn dart_identity(e: &Eth, sid: u32) -> Result<(), Why> {
     Ok(())
 }
 
-/// Eén stream van de DART aan, in bypass (DART en DAPF), voor een SID die
-/// de ADT als bypass noemt (`bypass-16` op `dart-apcie2` van de M6, `sid` =
-/// 16 17 18). Met de stand ervoor en erna (`HOPOS_APCIE_DART`).
-fn dart_stream_bypass(e: &Eth, sid: u32) {
-    let tcr = e.dart + DART_TCR + 4 * u64::from(sid);
-    let en = e.dart + DART_ENABLE_STREAMS + 4 * u64::from(sid / 32);
-    let g = cpu::vectors::guarded_read32;
-    let before = (g(tcr), g(en));
-    dev::write32(Pa(tcr), DART_BYPASS);
-    dev::write32(Pa(en), 1 << (sid % 32));
-    dev::mb();
-    println!(
-        "apcie: dart {:#x} sid {sid}: tcr {:?} -> {:?}, streams {:?} -> {:?} HOPOS_APCIE_DART",
-        e.dart,
-        before.0,
-        g(tcr),
-        before.1,
-        g(en)
-    );
-    dart_report();
-}
-
-/// De foutregisters van de DART van de ethernet (0x100..0x180, gewaakt):
-/// loopt de NIC met zijn DMA tegen de DART aan? Alleen woorden die niet nul
-/// zijn (`HOPOS_APCIE_DART`).
-pub fn dart_report() {
-    let Some(e) = ETH.as_ref() else { return };
-    let g = cpu::vectors::guarded_read32;
-    let mut line = [(0u64, 0u32); 8];
-    let mut n = 0;
-    for off in (0x100..0x180).step_by(4) {
-        if let Some(v) = g(e.dart + off).filter(|&v| v != 0)
-            && let Some(slot) = line.get_mut(n)
-        {
-            *slot = (off, v);
-            n += 1;
-        }
-    }
-    let mut text = [0u8; 200];
-    let mut w = 0;
-    for (off, v) in line.iter().take(n) {
-        let s = format_hex(*off, *v);
-        for b in s.iter().take_while(|&&b| b != 0) {
-            if let Some(slot) = text.get_mut(w) {
-                *slot = *b;
-                w += 1;
-            }
-        }
-    }
-    if w == 0 {
-        return;
-    }
-    println!(
-        "apcie: dart {:#x} errors: {} HOPOS_APCIE_DART",
-        e.dart,
-        core::str::from_utf8(text.get(..w).unwrap_or_default()).unwrap_or("?")
-    );
-}
-
-/// `+off=value ` als bytes, voor [`dart_report`] (geen heap).
-fn format_hex(off: u64, v: u32) -> [u8; 24] {
-    let mut out = [0u8; 24];
-    let hex = |n: u64| b"0123456789abcdef"[(n & 0xf) as usize];
-    let mut i = 0;
-    let mut put = |b: u8| {
-        if let Some(s) = out.get_mut(i) {
-            *s = b;
-            i += 1;
-        }
-    };
-    put(b'+');
-    for sh in (0..12).step_by(4).rev() {
-        put(hex(off >> sh));
-    }
-    put(b'=');
-    for sh in (0..32).step_by(4).rev() {
-        put(hex(u64::from(v) >> sh));
-    }
-    put(b' ');
-    out
-}
-
 /// Koppelt RID `bdf` aan DART-stream 0 op plek `idx`.
 fn map_rid(e: &Eth, idx: u64, bdf: Bdf) {
     // Linux `apple_pcie_enable_device`: VALID | (sid << 16) | rid.
-    let sid = e.iommu_sid.or(e.bypass_sid).unwrap_or(0) & 0x7fff;
+    let sid = e.iommu_sid.unwrap_or(0) & 0x7fff;
     let v = RID2SID_VALID
         | (sid << 16)
         | (u32::from(bdf.bus) << 8)
@@ -1095,10 +866,9 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
     link_up(500 * MS)?;
     let t = eth()?;
     let (mmio, mmio_size, bus_n) = (t.mmio, t.mmio_size, t.port);
-    match (t.iommu_sid, t.bypass_sid) {
-        (Some(sid), _) => dart_identity(t, sid)?,
-        (None, None) => dart_bypass(t),
-        (None, Some(sid)) => dart_stream_bypass(t, sid),
+    match t.iommu_sid {
+        Some(sid) => dart_identity(t, sid)?,
+        None => dart_bypass(t),
     }
     let e = ecam(t);
     let br = Bdf::new(0, t.port, 0).ok_or("bad bridge address")?;
@@ -1141,9 +911,6 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
         return Err("no memory BAR on the endpoint");
     }
     map_rid(t, 0, f.bdf);
-    if t.iommu_sid.is_some() {
-        dart_report();
-    }
     f.enable(&e);
     // De brug: memory-decode en bus-master.
     e.write32(br, 0x04, e.read32(br, 0x04) | 0x6);
@@ -1152,146 +919,19 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
     Ok(Endpoint { f, bar0, bar2, cfg })
 }
 
-/// Een property als 32-bit-woorden (LE), hoogstens 48: genoeg voor
-/// `function-perst`, `interrupts` en `ranges`, zonder een regel van een
-/// kilometer.
-struct Words<'a>(&'a [u8]);
-
-impl core::fmt::Display for Words<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        for (i, w) in self.0.chunks(4).take(48).enumerate() {
-            let mut b = [0u8; 4];
-            for (d, s) in b.iter_mut().zip(w) {
-                *d = *s;
-            }
-            if i > 0 {
-                f.write_str(" ")?;
-            }
-            write!(f, "{:x}", u32::from_le_bytes(b))?;
-        }
-        if self.0.len() > 48 * 4 {
-            write!(f, " ... ({} bytes)", self.0.len())?;
-        }
-        Ok(())
-    }
-}
-
-/// De teksten van een compatible, met `|` ertussen.
-struct Compat<'a>(Option<&'a [u8]>);
-
-impl core::fmt::Display for Compat<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let Some(v) = self.0 else {
-            return f.write_str("-");
-        };
-        let mut first = true;
-        for part in v.split(|&c| c == 0).filter(|p| !p.is_empty()) {
-            if !first {
-                f.write_str("|")?;
-            }
-            first = false;
-            f.write_str(core::str::from_utf8(part).unwrap_or("?"))?;
-        }
-        Ok(())
-    }
-}
-
-/// Wat de ADT over de PCIe van een chip zonder [`ETH`]-tabel zegt: elk
-/// getal dat `chip::Eth` en het [`Recipe`] nodig hebben, één keer in de
-/// bootlog (`HOPOS_APCIE_SURVEY`). Alleen lezen uit de boom; geen register
-/// van de controller wordt aangeraakt. Op de M6 (28-11) is dit de eerste
-/// boot: daarna gaan de getallen in `chip.rs`.
-pub fn survey() {
-    let Some(t) = fwinfo::adt() else {
-        println!("apcie: survey: no ADT HOPOS_APCIE_SURVEY");
-        return;
-    };
-    let Some(chain) = t.trace("/arm-io/apcie") else {
-        println!("apcie: survey: no /arm-io/apcie HOPOS_APCIE_SURVEY");
-        return;
-    };
-    let n = chain.node();
-    let nregs = t.prop(n, "reg").map_or(0, |r| r.len() / 16);
-    println!(
-        "apcie: survey: compatible {} #ports {} {} reg windows HOPOS_APCIE_SURVEY",
-        Compat(t.prop(n, "compatible")),
-        t.u32(n, "#ports").unwrap_or(0),
-        nregs
-    );
-    for i in 0..nregs {
-        if let Some((a, l)) = t.reg_at(&chain, i) {
-            println!("apcie: survey:   reg[{i}] {a:#x}+{l:#x}");
-        }
-    }
-    for p in ["interrupts", "ranges", "#address-cells", "#size-cells"] {
-        if let Some(v) = t.prop(n, p) {
-            println!("apcie: survey:   {p}: {}", Words(v));
-        }
-    }
-    for port in 0..8 {
-        let Some(b) = t.child(n, bridge_name(port)) else {
-            continue;
-        };
-        println!(
-            "apcie: survey: {} max-speed {} function-perst [{}]",
-            bridge_name(port),
-            t.u32(b, "maximum-link-speed").unwrap_or(0),
-            Words(t.prop(b, "function-perst").unwrap_or(&[]))
-        );
-        for c in t.children(b) {
-            println!(
-                "apcie: survey:   child {} compatible {} mac [{}]",
-                t.name(c).unwrap_or("?"),
-                Compat(t.prop(c, "compatible")),
-                Words(t.prop(c, "local-mac-address").unwrap_or(&[]))
-            );
-        }
-    }
-    const DARTS: [&str; 4] = [
-        "/arm-io/dart-apcie0",
-        "/arm-io/dart-apcie1",
-        "/arm-io/dart-apcie2",
-        "/arm-io/dart-apcie3",
-    ];
-    for d in DARTS.into_iter().chain(["/arm-io/gpio0"]) {
-        if let (Some(node), Some((a, l))) = (t.path(d), t.reg(d, 0)) {
-            println!(
-                "apcie: survey: {d} {a:#x}+{l:#x} compatible {}",
-                Compat(t.prop(node, "compatible"))
-            );
-        }
-    }
-    let mac = t
-        .path("/chosen")
-        .and_then(|c| t.prop(c, "mac-address-ethernet0"));
-    println!(
-        "apcie: survey: /chosen mac-address-ethernet0 [{}] HOPOS_APCIE_SURVEY_END",
-        Words(mac.unwrap_or(&[]))
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_recipe_follows_the_compatible_or_the_knob() {
+    fn the_recipe_follows_the_compatible() {
         let m4 = |c: &str| c == "apcie,t8132";
-        let m5 = |c: &str| c == "apcie,t8142";
         let m6 = |c: &str| c == "apcie,t8152";
         let next = |c: &str| c == "apcie,t8162";
-        assert_eq!(recipe(m4, ""), Some(T8132));
-        assert_eq!(recipe(m5, ""), Some(T8142));
-        assert_eq!(recipe(m6, ""), Some(T8152));
-        assert_eq!(recipe(next, ""), None);
-        assert_eq!(recipe(next, "t8142"), Some(T8142));
-        assert_eq!(recipe(next, "nonsense"), None);
-        // De M6: de M5 met 10 gedeelde vensters (de ADT van 29-11).
-        assert_eq!(
-            (T8152.shared_regs, T8152.idx_phy_ip, T8152.idx_axi),
-            (10, 4, 5)
-        );
-        assert_eq!((T8152.phy_off, T8152.phy_run), (0x2_0000, 1 << 27));
+        assert_eq!(recipe(m4), Some(T8132));
+        assert_eq!(recipe(m6), Some(T8152));
+        assert_eq!(recipe(next), None);
+        assert!(T8152.aura && !T8132.aura);
         // De M4 blijft wat op 29-08 bewezen is.
         assert_eq!(
             (T8132.shared_regs, T8132.idx_phy_ip, T8132.idx_axi),
@@ -1313,17 +953,6 @@ mod tests {
         // De NIC-regio van de M6 (0x101_1000_0000) zit in L1 16, L2 0x88.
         assert_eq!((0x101_1000_0000u64 >> 36) & 0x7ff, 0x10);
         assert_eq!((0x101_1000_0000u64 >> 25) & 0x7ff, 0x88);
-    }
-
-    #[test]
-    fn words_and_compat_print_short() {
-        let w = [1u8, 0, 0, 0, 0xa5, 0, 0, 0];
-        assert_eq!(format!("{}", Words(&w)), "1 a5");
-        assert_eq!(
-            format!("{}", Compat(Some(b"apcie,t8152\0apcie\0"))),
-            "apcie,t8152|apcie"
-        );
-        assert_eq!(format!("{}", Compat(None)), "-");
     }
 
     #[test]

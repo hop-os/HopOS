@@ -350,10 +350,6 @@ impl Board for Apple {
         console::read()
     }
 
-    fn bringup_report(&self) {
-        pcie::dart_report();
-    }
-
     fn firmware(&self) -> &'static str {
         "boot: iBoot or m1n1 (boot_args in x0, ADT), no PSCI, VHE-only EL2, 48-bit identity map"
     }
@@ -529,14 +525,13 @@ impl Board for Apple {
             return Ok(None);
         }
         if chip::CHIP.eth.is_none() {
-            pcie::survey();
             println!(
-                "net: no ethernet table for {} yet: the survey above fills board/apple/src/chip.rs HOPOS_NIC_NONE",
+                "net: no ethernet table for {} HOPOS_NIC_NONE",
                 chip::CHIP.soc
             );
             return Ok(None);
         }
-        let how = pcie::init(self.boot_param("hopos.apcie")).map_err(Error::Nic)?;
+        let how = pcie::init().map_err(Error::Nic)?;
         println!("{how}");
         serror_check("the apcie bring-up");
         let ep = match pcie::enumerate_nic() {

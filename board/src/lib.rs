@@ -436,10 +436,6 @@ pub trait Board: Sync + Watchdog + Thermal + ClockKnob {
         None
     }
 
-    /// Een regel bring-up-stand om de paar seconden, vanuit de luisteraar van
-    /// `hopos.debugflip` (de foutregisters van een DART, een NIC-teller).
-    fn bringup_report(&self) {}
-
     /// Het exception level waarop we booten, zoals de stub het las.
     fn privilege(&self, el: u8) -> Result<(), Error> {
         require_el2(el)

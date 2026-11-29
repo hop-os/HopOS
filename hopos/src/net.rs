@@ -572,6 +572,9 @@ impl Node {
             Err(e) => println!("system: listen on {PORT}: {e} HOPOS_SYSTEM_FAIL"),
         }
         NET_READY.set();
+        if crate::debugflip::tcp_enabled() && exec.spawn(flip_listener(exec)).is_err() {
+            println!("debugflip: tcp listener not spawned HOPOS_DEBUGFLIP_FAIL");
+        }
         if crate::conport::enabled() {
             if exec.spawn(console_listener(exec, lease.ip)).is_err() {
                 println!("console: listener not spawned, serial line only HOPOS_CONPORT_FAIL");
@@ -1138,6 +1141,68 @@ async fn console_listener(exec: &'static Executor, ip: Ipv4Addr) {
             crate::conport::RING.leave(seat);
         }
     }
+}
+
+/// De flip over tcp in debugflip-modus (debugflip.rs [`TCP_PORT`]): één
+/// verbinding tegelijk, de kop als regel, dan precies `len` bytes, dan
+/// `ok` of `fail` terug. `image/apple/debugflip.py --net <ip>`.
+///
+/// [`TCP_PORT`]: crate::debugflip::TCP_PORT
+async fn flip_listener(exec: &'static Executor) {
+    let port = crate::debugflip::TCP_PORT;
+    let l = match io(|st| st.tcp_listen(port)) {
+        Ok(l) => l,
+        Err(e) => {
+            println!("debugflip: tcp/{port} unavailable ({e}) HOPOS_DEBUGFLIP_FAIL");
+            return;
+        }
+    };
+    println!("debugflip: also on tcp/{port} (debugflip.py --net) HOPOS_DEBUGFLIP_TCP");
+    loop {
+        let Ok(h) = accept(exec, l).await else {
+            println!("debugflip: accept on tcp/{port} failed, port closed HOPOS_DEBUGFLIP_FAIL");
+            return;
+        };
+        let mut conn = TcpConn { exec, h, remote: 0 };
+        let ok = flip_session(&mut conn).await;
+        let _ = conn.write(if ok { b"ok\n" } else { b"fail\n" }).await;
+        close(exec, h);
+    }
+}
+
+/// Eén zending over tcp: de kopregel, de bytes, de overdracht.
+async fn flip_session(conn: &mut TcpConn) -> bool {
+    let mut line: Vec<u8> = Vec::new();
+    let mut b = [0u8; 1];
+    while line.len() < 160 {
+        match conn.read(&mut b).await {
+            Ok(1) if b[0] == b'\n' => break,
+            Ok(1) => line.push(b[0]),
+            _ => return false,
+        }
+    }
+    let Some((len, sha)) = crate::debugflip::header(&line) else {
+        println!("debugflip: tcp: no HOPFLIP1 header HOPOS_DEBUGFLIP_FAIL");
+        return false;
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    if buf.try_reserve_exact(len).is_err() {
+        println!("debugflip: no {len} bytes on the heap for the bundle HOPOS_DEBUGFLIP_FAIL");
+        return false;
+    }
+    buf.resize(len, 0);
+    let t0 = cpu::idle::now();
+    let mut got = 0;
+    while got < len {
+        match conn.read(buf.get_mut(got..).unwrap_or_default()).await {
+            Ok(n) if n > 0 => got += n,
+            _ => {
+                println!("debugflip: tcp closed after {got} of {len} bytes HOPOS_DEBUGFLIP_FAIL");
+                return false;
+            }
+        }
+    }
+    crate::debugflip::hand_over(&buf, &sha, cpu::idle::now().saturating_sub(t0))
 }
 
 /// Spawnt de verbindingstaken, elk met haar eigen buffers (de heap geeft

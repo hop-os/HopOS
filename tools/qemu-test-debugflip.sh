@@ -39,11 +39,12 @@ HOPOS_STAMP=A cargo build --quiet --release --target "$TARGET" -p hopos --featur
 cp "$DIR/target/$TARGET/release/hopos" "$ART/kern-a.elf"
 
 PORT="$(port 0 CONPORT)"
+FPORT="$(port 0 FLIPPORT)"
 qemu-system-aarch64 -M virt,gic-version=3,highmem-ecam=off,virtualization=on \
 	-cpu cortex-a53 -smp 2 -m 3G -display none -monitor none \
 	-serial "tcp:127.0.0.1:$PORT,server=on,wait=on" \
 	-global virtio-mmio.force-legacy=false \
-	-device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.0 -netdev user,id=n0 \
+	-device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.0 -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$FPORT-10.0.2.15:5556" \
 	-blockdev driver=null-co,node-name=disk0,size=67108864,read-zeroes=on \
 	-device virtio-blk-device,drive=disk0,bus=virtio-mmio-bus.1 \
 	-append "hopos.debugflip=1 hopos.watchdog=off hopos.guardtest=1" \
@@ -51,9 +52,10 @@ qemu-system-aarch64 -M virt,gic-version=3,highmem-ecam=off,virtualization=on \
 QPID=$!
 trap 'kill $QPID 2>/dev/null || true' EXIT INT TERM
 
-python3 - "$PORT" "$ART/b.flip" "$ART/console.log" "$ART/c.flip" <<'PY'
+python3 - "$PORT" "$ART/b.flip" "$ART/console.log" "$ART/c.flip" "$FPORT" <<'PY'
 import hashlib, socket, sys, time
 port, bundle, logp, bundle_c = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+fport = int(sys.argv[5])
 data = open(bundle, "rb").read()
 sha = hashlib.sha256(data).hexdigest()
 for _ in range(100):
@@ -126,5 +128,26 @@ s.sendall(b"E\n")
 print(f"   protocol 2: {len(data)} bytes, elk blok bevestigd")
 for m in ("HOPOS_FLIP_JUMP gen=3", "HOPOS_FLIP_BOOT gen=3", "stamp=C"):
     need(m, 60)
-print("GROEN: flip over de console, kern A -> B (protocol 1) -> C (protocol 2)")
+# Over tcp/5556: C -> B, de kop en de bytes in één stroom, "ok" terug.
+need("HOPOS_DEBUGFLIP_TCP", 60)
+data = open(bundle, "rb").read()
+sha = hashlib.sha256(data).hexdigest()
+t = socket.create_connection(("127.0.0.1", fport), timeout=30)
+t.sendall(f"HOPFLIP1 {len(data):x} {sha}\n".encode() + data)
+t.shutdown(socket.SHUT_WR)
+reply = b""
+end = time.time() + 30
+while time.time() < end and not reply.endswith(b"\n"):
+    try:
+        r = t.recv(64)
+    except socket.timeout:
+        r = b""
+    if not r:
+        break
+    reply += r
+    pump("\x00never", 0)
+print(f"   tcp: {len(data)} bytes, antwoord {reply!r}")
+for m in ("HOPOS_FLIP_JUMP gen=4", "HOPOS_FLIP_BOOT gen=4", "stamp=B"):
+    need(m, 60)
+print("GROEN: flip over de console, kern A -> B (protocol 1) -> C (protocol 2) -> B (tcp/5556)")
 PY

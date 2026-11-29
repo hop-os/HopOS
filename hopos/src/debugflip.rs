@@ -119,7 +119,7 @@ async fn run(exec: &'static Executor) {
 }
 
 /// `HOPFLIP1 <len> <sha256>`: de lengte en de som, of `None`.
-fn header(line: &[u8]) -> Option<(usize, [u8; 32])> {
+pub(crate) fn header(line: &[u8]) -> Option<(usize, [u8; 32])> {
     let rest = line.strip_prefix(MAGIC)?;
     let text = core::str::from_utf8(rest).ok()?;
     let mut it = text.split_ascii_whitespace();
@@ -283,7 +283,13 @@ fn receive(len: usize, sha: &[u8; 32]) {
             None => {}
         }
     }
-    let ms = now().saturating_sub(t0) / 1_000_000;
+    hand_over(&buf, sha, now().saturating_sub(t0));
+}
+
+/// De ontvangen bundel naar de flip, met hoe lang het duurde. Ook voor de
+/// listener op tcp (net.rs, [`TCP_PORT`]). `true` als de flip hem nam.
+pub(crate) fn hand_over(buf: &[u8], sha: &[u8; 32], ns: u64) -> bool {
+    let (len, ms) = (buf.len(), ns / 1_000_000);
     println!(
         "debugflip: {len} bytes in {ms} ms ({} KB/s), handing them to the flip HOPOS_DEBUGFLIP_GOT",
         (len as u64 * 1000) / ms.max(1) / 1024
@@ -296,9 +302,26 @@ fn receive(len: usize, sha: &[u8; 32]) {
     // `prepare` toetst de som, legt het beeld plat in de staging en
     // relokeert het daar: na `Ok` heeft de flip `buf` niet meer nodig.
     match flip::prepare(&b, sha) {
-        Ok(()) => println!("debugflip: accepted, the flip task jumps HOPOS_DEBUGFLIP_OK"),
-        Err(e) => println!("debugflip: refused ({e}) HOPOS_DEBUGFLIP_FAIL"),
+        Ok(()) => {
+            println!("debugflip: accepted, the flip task jumps HOPOS_DEBUGFLIP_OK");
+            true
+        }
+        Err(e) => {
+            println!("debugflip: refused ({e}) HOPOS_DEBUGFLIP_FAIL");
+            false
+        }
     }
+}
+
+/// De poort voor een flip over het netwerk in debugflip-modus: dezelfde kop
+/// (`HOPFLIP1 <len> <sha256>\n`) en dan de bytes, over tcp (de M6, 29-11:
+/// de kabel verliest bytes, het netwerk niet). Alleen met
+/// `hopos.debugflip=1`; zonder Hop is er geen andere weg om te flippen.
+pub(crate) const TCP_PORT: u16 = 5556;
+
+/// Of de tcp-listener mag: dezelfde vlag als de kabel.
+pub(crate) fn tcp_enabled() -> bool {
+    BOARD.boot_param("hopos.debugflip") == "1"
 }
 
 #[cfg(test)]

@@ -26,25 +26,42 @@ import time
 p = argparse.ArgumentParser()
 p.add_argument("bundle")
 p.add_argument("--dev", default=None)
-p.add_argument("--chunk", type=int, default=64)
-p.add_argument("--gap", type=float, default=0.0)
+# Het tempo binnen een zending: stukjes van 16 met 2 ms ertussen. Op vol
+# tempo verloor de kis-kant af en toe een byte, steeds bij een blok van 4096
+# keer dezelfde byte (de M6, 29-11: "ACK 100 short fff", twaalf keer); zo
+# rustig kwamen alle zendingen heel aan.
+p.add_argument("--chunk", type=int, default=16)
+p.add_argument("--gap", type=float, default=0.002)
 # De kop: de kern peilt buiten een zending elke 20 ms, en de RX-FIFO van de
 # dockchannel houdt ~12 bytes vast (de M6, 29-11: van "PING0-abcdefgh\n"
 # kwamen er 12 aan). Dus de kop in stukjes van 8 met 30 ms ertussen; na de
 # kop leest de kern in een strakke lus.
-p.add_argument("--head-chunk", type=int, default=8)
-p.add_argument("--head-gap", type=float, default=0.03)
+p.add_argument("--head-chunk", type=int, default=4)
+p.add_argument("--head-gap", type=float, default=0.06)
 # Protocol 2: blokken met een ack van de kern op de console (de log van
 # image/apple/console-watch.sh), en een fout blok gaat opnieuw. Nodig sinds de
 # lijn soms een byte verliest (de M6, 29-11: drie van vijf zendingen kregen
 # een sha256-mismatch). Alleen een kern met protocol 2 kent HOPFLIP2.
 p.add_argument("--proto", type=int, default=1)
+# Over het netwerk (de kern luistert op tcp/5556 in debugflip-modus): geen
+# pacing, geen verloren bytes; de kern antwoordt "ok" of "fail".
+p.add_argument("--net", default=None, help="ip of the node: flip over tcp/5556")
 p.add_argument("--blk", type=int, default=4096)
 p.add_argument("--log", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "target", "console-m6.log"))
 a = p.parse_args()
 
 data = open(a.bundle, "rb").read()
 sha = hashlib.sha256(data).hexdigest()
+if a.net:
+    import socket
+    with socket.create_connection((a.net, 5556), timeout=30) as s:
+        t0 = time.time()
+        s.sendall(f"HOPFLIP1 {len(data):x} {sha}\n".encode() + data)
+        s.shutdown(socket.SHUT_WR)
+        reply = s.recv(64).decode(errors="replace").strip()
+    print(f"debugflip: {len(data)} bytes over tcp in {time.time() - t0:.1f} s: {reply or 'no reply'}", file=sys.stderr)
+    sys.exit(0 if reply == "ok" else 1)
+
 dev = a.dev or (sorted(glob.glob("/dev/cu.kis-*-ch-0")) or [None])[0]
 if dev is None:
     sys.exit("debugflip: no /dev/cu.kis-*-ch-0 (macvdmtool reboot debugusb, en de kabel)")
@@ -101,6 +118,8 @@ if a.proto == 2:
             os.write(fd, f"D{i:x}\n".encode())
             for j in range(0, len(chunk), a.chunk):
                 os.write(fd, chunk[j:j + a.chunk])
+                if a.gap:
+                    time.sleep(a.gap)
             line = wait_for(f"HOPOS_DEBUGFLIP_ACK {i:x} ", since, 4)
             if line and line.rstrip().endswith(want):
                 break

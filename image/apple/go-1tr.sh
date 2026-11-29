@@ -30,7 +30,7 @@ get measure.sh
 send "$LOG"
 echo "metingen verstuurd; nu installeren"
 
-sh install.sh go 2>&1 | tee -a "$LOG"
+sh install.sh go </dev/tty 2>&1 | tee -a "$LOG"
 echo "== na de installatie" >>"$LOG"
 sh measure.sh after >>"$LOG" 2>&1
 send "$LOG"

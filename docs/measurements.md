@@ -631,42 +631,42 @@ Bord:
 
 ## Mac mini M6
 
-Opzet: m6i4, 29-11, tools/meet. Vitals met 2 cores, 128 MiB. Over de draad
+Opzet: prod4, 29-11, tools/meet. Vitals met 2 cores, 128 MiB. Over de draad
 tegen de O6N (bench-serve :9000, vitals :8090).
 
 **Vitals**
 
 | Meting | Nu | Hoogste v3 | v2 |
 | --- | --- | --- | --- |
-| cpu, Msteps/s | 735 | 735 (m6i4, 29-11) | |
+| cpu, Msteps/s | 734 | 735 (m6i4, 29-11) | |
 | smp, speedup | 2,00 | 2,00 (disk4, 29-11) | |
 | burn begin → eind, Msteps/s | 1469 → 1469 | 1469 → 1469 (m6i4, 29-11) | |
 | membw copy / triad, GB/s | 14,0 / 15,6 | 14,0 / 15,6 (m6i4, 29-11) | |
-| memlat 32 KB / 2 MB / 8 MB, ns | 1,36 / 5,39 / 5,68 | 1,36 / 5,39 / 5,68 (m6i4, 29-11) | |
-| alloc, allocs/s | 665.428 | 665.428 (m6i4, 29-11) | |
-| storm, conn/s (p99 ms) | 9688 (0,58) | 9688 (0,58) (m6i4, 29-11) | |
-| rtt naar de kern p50 / p99, µs | 50 / 2941 | 50 / 2941 (m6i4, 29-11) | |
-| timer 1 ms, overslaap p50 / p99, µs | 34 / 2049 | 34 / 2049 (m6i4, 29-11) | |
-| idle, wekken/s | 144,9 | 142,5 (disk4, 29-11) | |
-| disk schrijven / lezen / 4 KiB schrijven, MB/s | 1816 / 1532 / 116 | 1816 / 1532 / 116 (m6i4, 29-11) | |
+| memlat 32 KB / 2 MB / 8 MB, ns | 1,36 / 5,38 / 5,68 | 1,36 / 5,38 / 5,68 (prod4, 29-11) | |
+| alloc, allocs/s | 665.294 | 665.428 (m6i4, 29-11) | |
+| storm, conn/s (p99 ms) | 9678 (0,60) | 9688 (0,58) (m6i4, 29-11) | |
+| rtt naar de kern p50 / p99, µs | 51 / 2890 | 50 / 2941 (m6i4, 29-11) | |
+| timer 1 ms, overslaap p50 / p99, µs | 35 / 2051 | 34 / 2049 (m6i4, 29-11) | |
+| idle, wekken/s | 156,4 | 142,5 (disk4, 29-11) | |
+| disk schrijven / lezen / 4 KiB schrijven, MB/s | 1815 / 1536 / 114 | 1816 / 1532 / 116 (m6i4, 29-11) | |
 
 **Netwerk**
 
 | Meting | Nu | Hoogste v3 | v2 |
 | --- | --- | --- | --- |
-| De node in, MB/s | 87,5 | 118,2 (disk4, 29-11) | |
-| De node uit, MB/s | 118,2 | 118,4 (m6i4, 29-11) | |
-| rtt over de draad p50 / p99 / koud, µs | 282 / 493 / 378 | 193 / 236 / 203 (disk4, 29-11) | |
+| De node in, MB/s | 73,5 | 118,2 (disk4, 29-11) | |
+| De node uit, MB/s | 117,8 | 118,4 (m6i4, 29-11) | |
+| rtt over de draad p50 / p99 / koud, µs | 288 / 389 / 428 | 193 / 236 / 203 (disk4, 29-11) | |
 | Storm over de draad, conn/s (p99 ms) | 9626 (3,97) | 9626 (3,97) (disk4, 29-11, met de hand) | |
 | Verbindingscyclus p50, ms | 0,61 | 0,61 (disk4, 29-11, met de hand) | |
-| Storm, hairpin naar zichzelf, conn/s (p99 ms) | 3293 (3,95) | 3297 (3,96) (m6i4, 29-11) | |
+| Storm, hairpin naar zichzelf, conn/s (p99 ms) | 3294 (3,84) | 3297 (3,96) (m6i4, 29-11) | |
 
 **In de node**
 
 | Meting | Nu | Hoogste v3 | v2 |
 | --- | --- | --- | --- |
-| App naar app, MB/s | 2769 | 2769 (m6i4, 29-11) | |
-| rtt warm p50 / p99, µs | 79 / 139 | 77 / 153 (disk4, 29-11) | |
+| App naar app, MB/s | 2734 | 2769 (m6i4, 29-11) | |
+| rtt warm p50 / p99, µs | 79 / 138 | 77 / 153 (disk4, 29-11) | |
 | rtt koud p50, µs | 82 | 81 (m6i4, 29-11) | |
 | App naar app, 40 GiB, MB/s | | | |
 
@@ -693,22 +693,27 @@ tegen de O6N (bench-serve :9000, vitals :8090).
 | Idem zonder schijf (`hole=1`), 1 / 2 / 4 / 6 apps per call, opdrachten/s | | | |
 | Replica (SQLite op HopFS), persist-proef, ms | | | |
 
-Lezing: met de klokknop (m6i4: E tot 2940, P tot 4788 MHz; iBoot liet de
+Lezing: met de klokknop (E tot 2940, P tot 4788 MHz; iBoot liet de
 E-cluster op 972) ging cpu van 243 naar 735 en burn van 486 naar 1469 (de
 M4: 542); alloc 3x, memlat 3x zo snel, de rtt naar de kern 145 naar 50 µs,
 de timer-overslaap 1072 naar 34 µs. membw bleef 14 GB/s (de M4 36,5): de
-vitals-cores zijn E-cores, op beide. Over de draad is de M6 iets trager dan
-op de boot-klok (in 87,5 tegen 118,2, rtt p50 282 tegen 193); de O6N was
-die avond ook traag: zijn vitals kwam niet meer op (twee rondes en met de
-hand: niets binnen 60 s), dus de storm over de draad en de cyclus zijn die
-van disk4, met de hand.
+vitals-cores zijn E-cores, op beide. "De node in" (een pull van de O6N)
+schommelt met de O6N: 118, 87, 73 en met `hopos.clock=max` 39 MB/s, terwijl
+"uit" steeds 118 is; de O6N haalde die avond ook zijn eigen vitals niet op
+(twee rondes en met de hand: niets binnen 60 s), dus de storm over de
+draad en de cyclus zijn die van disk4, met de hand.
 
 Bord:
-- Mac18,5 J873g, t8152, 12 cores, 24 GB. Flips over de debugkabel en, in
-  debugflip-modus, over tcp/5556 (`image/apple/debugflip.py --net`).
-- NIC: RTL8125CP op APCIe poort 2 (recept van aurora-silicon), DMA door de
-  DART van apcie2 met een identity-map op SID 1.
-- Opslag: ANS met `nvme-secure-reg-layout` en SART v4.
+- Mac18,5 J873g, t8152, 12 cores (6 E, 2 P, 4 M), 24 GB.
+- Hop: ingebakken; warme flips via Hop (`/flip`) gen 1 tot 5 op 29-11, de
+  schijf geadopteerd, Hop en watchdog mee.
+- NIC: RTL8125CP op APCIe poort 2 (recept van aurora-silicon), INTx, DMA
+  door de DART van apcie2 met een identity-map op SID 1.
+- Opslag: ANS met `nvme-secure-reg-layout`, SART v4 en de postoffice van
+  ascwrap-v8; hopfs 377 GB na macOS.
+- Watchdog: Apple WDT, 30 s, gewapend en geaaid. RNG: jitter. De
+  temperatuur alleen bij een koude boot met `hopos.smc=1`.
+- De PMIC-vlaggen van iBoot gaan bij elke boot op nul (`pmu.rs`).
 
 ## QEMU virt
 

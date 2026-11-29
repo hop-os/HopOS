@@ -307,61 +307,52 @@ thermometer op de tik). Vier P-cores kreeg de job niet ("no free run of 4
 app core(s)"). Op de M6 (`measured: false`) alleen met
 `hopos.pstate`.
 
-## De M6 (t8152, Mac18,5): voorbereid 27-11, nog niet op ijzer
+## De M6 (t8152, Mac18,5, J873g): op ijzer sinds 29-11
 
 Hetzelfde board met de chip-feature `t8152` (`board/apple/src/chip.rs`):
-`MODEL=m6 DOCK=0x... sh image/apple-m4.sh` bouwt `target/apple-m6/`,
-`sh image/flip-bundle.sh apple-m6` de flip-bundel. Zonder de feature is het
-crate de M4, ongewijzigd.
+`MODEL=m6 EMBED=<hop.elf> CFG="image/cfg/headless.cfg image/cfg/apple-m6.cfg"
+sh image/apple-m4.sh` bouwt `target/apple-m6/hopos-apple.img`, `sh
+image/flip-bundle.sh apple-m6` de flip-bundel. Installeren in 1TR met
+`curl -sSO http://<laptop>:8000/go.sh && sh go.sh` (`image/apple/go-1tr.sh`:
+meet, installeert met `install.sh`, stuurt de log naar `<laptop>:9999`).
+Daarna flipt Hop hem zoals de M4 (`POST :8080/flip`).
 
-Afgekeken (27-11):
+Wat de M6 anders heeft dan de M4, en waar het vandaan komt (aurora-silicon,
+hun Linux en hun loader `aura`, met een devicetree voor precies deze machine):
 
-| Wat | Waarvandaan | In de code |
+| Wat | Afgekeken van | In de code |
 | --- | --- | --- |
-| uart0 op 0x3_3120_0000 | m1n1 `soc.h` (PR #679, gemerged 27-09) | `chip.rs` |
-| CPU-start op de PMGR-offset van de t8112-familie | m1n1 `smp.c` | ongewijzigd (`cores.rs`) |
-| de PMGR-functies onder `/arm-io/pmgr-child` als `/arm-io/pmgr` `pmgr2,arch` is | m1n1 `pmgr.c` | `fwinfo::pmgr_path` |
-| cores E, P én M (MPIDR bit 16 P, bit 18 M) | m1n1 `midr.h` | `fwinfo::kind`, `slots::mpidr` |
-| geen chickens (`features_m4`, init NULL) | m1n1 `chickens.c` | niets te doen |
-| boot_args rev 3 of lager | m1n1 weigert > 3 en boot de M6 | niets te doen |
-| ethernet: Realtek RTL8125CPA | ChargerLAB-teardown A3534 (één bron) | `nic.rs` met de driver van de O6N (`RTL8125CP`), MAC uit de ADT eerst (Linux `rtl_init_mac_address`) |
-| het MAC uit `/chosen` `mac-address-ethernet0` | m1n1 `kboot.c` | `fwinfo::nic_mac` (terugval) |
-| PCIe-recept van de M5 (8 gedeelde vensters, PHY op +0x20000, refclk, gen4) | m1n1 PR #747 (niet gemerged) | `pcie::T8142`, alleen met `hopos.apcie=t8142` |
+| PCIe: iBoot laat de RC aan en de AUS5-PHY dicht; de poort zoals Linux hem opzet | aura `j873_pcie_prep`, linux `pcie-apple.c` `t8152_hw` | `pcie::init_t8152`, `link_up_t8152` |
+| ethernet RTL8125CP op poort 2, DMA door de DART van apcie2 met vertaling (gen3: geen bypass; SID 16 is van de radio) | linux `apple-dart.c` t8110, `io-pgtable-dart.c` | `pcie::dart_identity` (identity-map op SID 1) |
+| NVMe: `nvme-secure-reg-layout` (queue-registers +0x4000, LINEAR_SQ_CTRL op 0x2813c), NVMe in reg[3] | aura `nvme.c` | `driver/nvme` `secure_regs` |
+| SART versie 4 (PADDR 0x60, SIZE 0xc0) | aura `sart.c` | `driver/rtkit` `sart::VERSION4` |
+| ANS en SMC zijn `iop,ascwrap-v8`: de mailbox is een postoffice in reg[2] | aura `asc.c` | `Rtkit::use_postoffice`, `storage::postoffice_of` |
+| ANS-interrupts: postoffice woord 1, NVMe op `nvme-interrupt-idx` | linux `t8152-j873-nvme.dtsi` | `storage::wire_lines` |
+| een levende ANS-sessie na een warme flip adopteren | aura `rtkit_boot_or_adopt` | `apple::start` (`live`), `Rtkit::adopt` |
+| p-states: de tabel begint bij stand 2, elk verzoek geverifieerd, geen PLL-reeksen | linux `apple-soc-cpufreq.c` `soc_t8152_info` | `chip::Dvfs`, `clock.rs` |
+| de boot-vlaggen van iBoot in de PMIC (`boot_stage`, `boot_error_count`) | linux `macsmc-reboot.c`, `spmi-apple-controller.c` gen4 | `pmu.rs` (ook op de M4, SPMI gen1) |
+| SMC-SRAM op 0x3_0de0_0000 (niet in de ADT) | linux `t8152-j873g.dts` | `chip.smc_sram` |
+| de fan blijft in automaat op zijn minimum, ook bij 93 C | linux `t8152-j873-thermal.dtsi` | nog niets: zie hieronder |
 
-Niet te vinden, dus niet geraden: de dockchannel (`DOCK=` uit `ioreg`, en
-anders volgt de console de ADT zodra die gelezen is,
-`HOPOS_APPLE_CONSOLE_MISMATCH`), het PCIe-recept van de t8152 (m1n1 heeft er
-geen), en de poortadressen van de ethernet-poort (`chip.rs` `eth: None`: de
-probe meldt de APCIe uit de ADT, `HOPOS_APCIE_SURVEY`, en start geen NIC).
-Standaard dicht op de M6 (`measured: false`): de p-state-tune en zijn
-wachter (`hopos.pstate=E,P`), de SMC (`hopos.smc=1`), de schijf
-(`hopos.disk=on`). `image/cfg/apple-m6.cfg` pint geen OS-core.
+Drie lessen die op ijzer kosten:
 
-De Realtek heeft geen gedwongen interrupt: zijn lijn gaat scherp zonder de
-toets van de tg3 (`not tested ... HOPOS_NIC_IRQ`), en de eerste RX zegt of
-het AIC-nummer klopt.
+- **iBoot telt.** Zonder `pmu.rs` telt iBoot elke boot van ons als mislukt;
+  na een paar (vooral herstarts vlak na een crash) start hij macOS, tot
+  iemand de opstartschijf terugzet. De kern zet de teller nu bij elke boot
+  op nul, zoals macOS (`HOPOS_APPLE_PMU_OK`).
+- **Hop telt mee bij een flip.** Hop loopt over de flip door op zijn eigen
+  core en geeft het op als zijn eerste verbinding met de nieuwe kern niet
+  binnen 3 s lukt (`SYS_DIAL_TIMEOUT`). Elke trage stap vóór het net
+  (een HELLO afwachten, een SMC-gesprek) laat Hop vallen. Daarom adopteert
+  de M6 een levende ANS zonder te wachten, en staat `hopos.smc` uit.
+- **De kabel is het noodpad.** `hopos.debugflip=1` (niet in de productie-
+  config) neemt een bundel aan over de debugkabel (protocol 1, langzaam) en
+  over tcp/5556 (`image/apple/debugflip.py --net IP`); daarmee ging de hele
+  bring-up zonder Recovery. `image/apple/console-watch.sh` leest de kabel.
 
-### Draaiboek 28-11
-
-1. In macOS, vóór alles: `sysctl hw.model`, `sw_vers`, en
-   `ioreg -p IODeviceTree -l -x > m6-adt.txt` (bewaren naast de M4-dump).
-   Daaruit de dockchannel: `dockchannel-uart` reg plus de `ranges` van
-   `arm-io`. Ook kijken: `/chosen` `chip-id` (0x8152), `/cpus` met
-   `cluster-type`, `/arm-io/aic` compatible, `/arm-io/apcie` compatible.
-2. `macvdmtool reboot serial` en `debugusb`: verschijnt
-   `/dev/cu.kis-*`? m1n1 zegt: debugusb werkt op de M6, CDC-ACM (m1n1's
-   USB-gadget, waarover `load.py` laadt) nog niet (`dart,gen3`). Laden via
-   m1n1 is op de M6 dus nog geen route.
-3. `MODEL=m6 DOCK=0x... sh image/apple-m4.sh`, installeren in 1TR
-   (`image/apple/install.sh`, het image zelf als bootobject, zonder m1n1).
-4. Op de console: `hopos x...` (eerste licht), `xnuboot: rev ...`,
-   `adt: ... cores (E + M + P)`, geen `HOPOS_APPLE_CHIP_MISMATCH`,
-   `adt: aic compatible ...`, `cores: ours`, en dan de AIC
-   (`irq: ...`), de watchdog en `HOPOS_OS_SELFTEST ok`.
-5. De survey (`HOPOS_APCIE_SURVEY` tot `..._END`) in `chip.rs` zetten:
-   `eth: Some(Eth { .. })`, en in `pcie.rs` een recept bij de compatible
-   (of eerst `hopos.apcie=t8142` proberen). Opnieuw installeren. Met
-   netwerk gaat de rest via de warme flip (`flip-bundle.sh apple-m6`).
+Open: de temperatuur (`hopos.smc=1` meet bij een koude boot, 33 C op 29-11;
+op een flip kost het gesprek te veel tijd, en in de tik zit nog geen
+thermometer), en daarmee een plafond voor de klok onder volle last.
 
 ## Op ijzer gezien op M1 (03-10)
 

@@ -168,20 +168,33 @@ pub const T8142: Recipe = Recipe {
     phy_run: 1 << 27,
 };
 
+/// De M6 (`apcie,t8152`): m1n1 heeft er nog geen (27-11). De ADT van 29-11
+/// legt hem naast de M5: dezelfde gedeelde vensters (RC, PHY, PHY-PHY op
+/// reg[2] + 0x20000, PHY-IP, AXI2AF) plus twee, dus 10 gedeeld en 6 per
+/// poort. De stappen zijn die van de M5; ONGETOETST op ijzer.
+pub const T8152: Recipe = Recipe {
+    name: "t8152",
+    shared_regs: 10,
+    ..T8142
+};
+
 /// Het recept bij de compatible van `/arm-io/apcie`, of wat `hopos.apcie`
-/// afdwingt (`t8132`, `t8142`): op een chip zonder recept is proberen een
-/// keuze van de mens, niet van de kern.
+/// afdwingt (`t8132`, `t8142`, `t8152`): op een chip zonder recept is
+/// proberen een keuze van de mens, niet van de kern.
 #[must_use]
 pub fn recipe(compatible: impl Fn(&str) -> bool, force: &str) -> Option<Recipe> {
     match force {
         "t8132" => return Some(T8132),
         "t8142" => return Some(T8142),
+        "t8152" => return Some(T8152),
         _ => {}
     }
     if compatible("apcie,t8132") {
         Some(T8132)
     } else if compatible("apcie,t8142") {
         Some(T8142)
+    } else if compatible("apcie,t8152") {
+        Some(T8152)
     } else {
         None
     }
@@ -569,8 +582,13 @@ fn dart_bypass(e: &Eth) {
 
 /// Koppelt RID `bdf` aan DART-stream 0 op plek `idx`.
 fn map_rid(e: &Eth, idx: u64, bdf: Bdf) {
-    let v =
-        RID2SID_VALID | (u32::from(bdf.bus) << 8) | (u32::from(bdf.dev) << 3) | u32::from(bdf.func);
+    // Linux `apple_pcie_enable_device`: VALID | (sid << 16) | rid.
+    let sid = e.bypass_sid.unwrap_or(0) & 0x7fff;
+    let v = RID2SID_VALID
+        | (sid << 16)
+        | (u32::from(bdf.bus) << 8)
+        | (u32::from(bdf.dev) << 3)
+        | u32::from(bdf.func);
     dev::write32(Pa(e.port_base + PORT_RID2SID + 4 * idx), v);
     dev::mb();
 }
@@ -602,7 +620,9 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
     link_up(500 * MS)?;
     let t = eth()?;
     let (mmio, mmio_size, bus_n) = (t.mmio, t.mmio_size, t.port);
-    dart_bypass(t);
+    if t.bypass_sid.is_none() {
+        dart_bypass(t);
+    }
     let e = ecam(t);
     let br = Bdf::new(0, t.port, 0).ok_or("bad bridge address")?;
     // Busnummers: primary 0, secondary en subordinate ETH_BUS.
@@ -779,11 +799,19 @@ mod tests {
         let m4 = |c: &str| c == "apcie,t8132";
         let m5 = |c: &str| c == "apcie,t8142";
         let m6 = |c: &str| c == "apcie,t8152";
+        let next = |c: &str| c == "apcie,t8162";
         assert_eq!(recipe(m4, ""), Some(T8132));
         assert_eq!(recipe(m5, ""), Some(T8142));
-        assert_eq!(recipe(m6, ""), None);
-        assert_eq!(recipe(m6, "t8142"), Some(T8142));
-        assert_eq!(recipe(m6, "nonsense"), None);
+        assert_eq!(recipe(m6, ""), Some(T8152));
+        assert_eq!(recipe(next, ""), None);
+        assert_eq!(recipe(next, "t8142"), Some(T8142));
+        assert_eq!(recipe(next, "nonsense"), None);
+        // De M6: de M5 met 10 gedeelde vensters (de ADT van 29-11).
+        assert_eq!(
+            (T8152.shared_regs, T8152.idx_phy_ip, T8152.idx_axi),
+            (10, 4, 5)
+        );
+        assert_eq!((T8152.phy_off, T8152.phy_run), (0x2_0000, 1 << 27));
         // De M4 blijft wat op 29-08 bewezen is.
         assert_eq!(
             (T8132.shared_regs, T8132.idx_phy_ip, T8132.idx_axi),

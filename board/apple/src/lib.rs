@@ -431,10 +431,13 @@ impl Board for Apple {
     }
 
     /// E-cores ("sawtooth", `cluster-type` E) zijn small, P-cores
-    /// ("everest") big.
+    /// ("everest") big, M-cores (de M6: sawtooth in het P-cluster,
+    /// `cluster-type` M) mid.
     fn core_class(&self, core: usize) -> CoreClass {
         if fwinfo::is_p_core(core) || fwinfo::cpus() == 0 {
             CoreClass::Big
+        } else if fwinfo::is_m_core(core) {
+            CoreClass::Mid
         } else {
             CoreClass::Small
         }

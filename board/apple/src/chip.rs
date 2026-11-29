@@ -61,6 +61,11 @@ pub struct Eth {
     pub dart: u64,
     /// `/arm-io/gpio0`.
     pub gpio: u64,
+    /// Een SID die de DART zelf al omzeilt (`first-bypass-sid` van de
+    /// apcie-node, `bypass-N` op de DART): de RID gaat daarheen en de DART
+    /// wordt niet aangeraakt. `None` = de DART-streams zelf in bypass
+    /// zetten en de RID aan stream 0 (de M4, `dart,t8110`).
+    pub bypass_sid: Option<u32>,
 }
 
 /// De Mac mini M4: alles GEMETEN 28-08 tot 19-09 (pcie.rs, console.rs).
@@ -84,12 +89,25 @@ pub const CHIP: Chip = Chip {
         perst_pin: 165,
         dart: 0x4_9200_0000,
         gpio: 0x3_9a00_0000,
+        bypass_sid: None,
     }),
 };
 
-/// De Mac mini M6 (Mac18,5): nog niets gemeten. De UART van m1n1, de
-/// dockchannel van het bouwen, de ethernet-poort na de eerste boot (de
-/// survey van de probe vult deze tabel).
+/// De Mac mini M6 (Mac18,5, J873g, macOS 27 build 26A425): alles uit de
+/// ADT-dump van 29-11 (`ioreg -p IODeviceTree -r -n device-tree -l -x`),
+/// vertaald via de `ranges` van `arm-io` (kind 0 → 0x2_0000_0000). Nog niet
+/// op ijzer gedraaid: `measured` blijft dicht tot de eerste boot.
+///
+/// - dockchannel `dockchannel-uart` reg[0] 0x3_0812_8000 (de M4: 0x3_8812_8000);
+///   uart0 0x3_3120_0000 (zoals m1n1 `EARLY_UART_BASE`);
+/// - ethernet: `pci-bridge2/lan0`, 10ec:8125 rev 0x11 (de RTL8125-familie);
+///   de apcie (`apcie,t8152`) heeft 28 reg-vensters, 10 gedeeld en 6 per
+///   poort, dus poort 2 op reg[22] = 0x3_8a02_8000; `function-perst` =
+///   gpio0 (phandle 0xca) pin 5; `dart-apcie2` 0x3_8a00_0000 is
+///   `dart,gen3`, maar `first-bypass-sid` 16 en `bypass-16` zeggen dat SID
+///   16 al bypass is; ECAM (reg[0]) en het 64-bit venster (`ranges`
+///   0x43000000) zijn die van de M4; INTA wordt `interrupts` woord 2 (1587)
+///   + 4.
 #[cfg(feature = "t8152")]
 pub const CHIP: Chip = Chip {
     soc: "t8152",
@@ -97,11 +115,21 @@ pub const CHIP: Chip = Chip {
     board: "apple-m6",
     dock: match DOCK_BUILD {
         Some(d) => d,
-        None => 0,
+        None => 0x3_0812_8000,
     },
     uart0: 0x3_3120_0000,
     measured: false,
-    eth: None,
+    eth: Some(Eth {
+        ecam: 0x1c_b000_0000,
+        mmio: 0xb_c000_0000,
+        mmio_size: 0x2000_0000,
+        port: 2,
+        port_base: 0x3_8a02_8000,
+        perst_pin: 5,
+        dart: 0x3_8a00_0000,
+        gpio: 0x3_1a00_0000,
+        bypass_sid: Some(16),
+    }),
 };
 
 const _: () = {

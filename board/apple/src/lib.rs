@@ -55,6 +55,7 @@ mod mmu;
 pub mod nic;
 pub mod pcie;
 pub mod pmgr;
+mod pmu;
 pub mod slots;
 pub mod storage;
 pub mod wdt;
@@ -403,6 +404,7 @@ impl Board for Apple {
                 "cfg: no hopos.cfg (an empty window: CFG= of image/apple-m4.sh or hop image; no loader) HOPOS_CFG_NONE"
             ),
         }
+        pmu::mark_started();
         self.report_temp();
         serror_check("the temperature probe (SMC)");
     }

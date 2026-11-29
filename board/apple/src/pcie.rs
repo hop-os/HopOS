@@ -892,6 +892,90 @@ fn dart_bypass(e: &Eth) {
     dev::mb();
 }
 
+// De t8110-DART (Linux `apple-dart.c`): per stream een TCR op 0x1000, en
+// de streams aan met ENABLE_STREAMS (0xc00, schrijf-1-is-aan, een woord per
+// 32 streams). iBoot laat ze op de M6 uit (aura `j873.c` toetst 0xc00 == 0).
+const DART_ENABLE_STREAMS: u64 = 0xc00;
+
+/// Eén stream van de DART aan, in bypass (DART en DAPF), voor een SID die
+/// de ADT als bypass noemt (`bypass-16` op `dart-apcie2` van de M6, `sid` =
+/// 16 17 18). Met de stand ervoor en erna (`HOPOS_APCIE_DART`).
+fn dart_stream_bypass(e: &Eth, sid: u32) {
+    let tcr = e.dart + DART_TCR + 4 * u64::from(sid);
+    let en = e.dart + DART_ENABLE_STREAMS + 4 * u64::from(sid / 32);
+    let g = cpu::vectors::guarded_read32;
+    let before = (g(tcr), g(en));
+    dev::write32(Pa(tcr), DART_BYPASS);
+    dev::write32(Pa(en), 1 << (sid % 32));
+    dev::mb();
+    println!(
+        "apcie: dart {:#x} sid {sid}: tcr {:?} -> {:?}, streams {:?} -> {:?} HOPOS_APCIE_DART",
+        e.dart,
+        before.0,
+        g(tcr),
+        before.1,
+        g(en)
+    );
+    dart_report();
+}
+
+/// De foutregisters van de DART van de ethernet (0x100..0x180, gewaakt):
+/// loopt de NIC met zijn DMA tegen de DART aan? Alleen woorden die niet nul
+/// zijn (`HOPOS_APCIE_DART`).
+pub fn dart_report() {
+    let Some(e) = ETH.as_ref() else { return };
+    let g = cpu::vectors::guarded_read32;
+    let mut line = [(0u64, 0u32); 8];
+    let mut n = 0;
+    for off in (0x100..0x180).step_by(4) {
+        if let Some(v) = g(e.dart + off).filter(|&v| v != 0)
+            && let Some(slot) = line.get_mut(n)
+        {
+            *slot = (off, v);
+            n += 1;
+        }
+    }
+    let mut text = [0u8; 200];
+    let mut w = 0;
+    for (off, v) in line.iter().take(n) {
+        let s = format_hex(*off, *v);
+        for b in s.iter().take_while(|&&b| b != 0) {
+            if let Some(slot) = text.get_mut(w) {
+                *slot = *b;
+                w += 1;
+            }
+        }
+    }
+    println!(
+        "apcie: dart {:#x} errors: {} HOPOS_APCIE_DART",
+        e.dart,
+        core::str::from_utf8(text.get(..w).unwrap_or_default()).unwrap_or("?")
+    );
+}
+
+/// `+off=value ` als bytes, voor [`dart_report`] (geen heap).
+fn format_hex(off: u64, v: u32) -> [u8; 24] {
+    let mut out = [0u8; 24];
+    let hex = |n: u64| b"0123456789abcdef"[(n & 0xf) as usize];
+    let mut i = 0;
+    let mut put = |b: u8| {
+        if let Some(s) = out.get_mut(i) {
+            *s = b;
+            i += 1;
+        }
+    };
+    put(b'+');
+    for sh in (0..12).step_by(4).rev() {
+        put(hex(off >> sh));
+    }
+    put(b'=');
+    for sh in (0..32).step_by(4).rev() {
+        put(hex(u64::from(v) >> sh));
+    }
+    put(b' ');
+    out
+}
+
 /// Koppelt RID `bdf` aan DART-stream 0 op plek `idx`.
 fn map_rid(e: &Eth, idx: u64, bdf: Bdf) {
     // Linux `apple_pcie_enable_device`: VALID | (sid << 16) | rid.
@@ -932,8 +1016,9 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
     link_up(500 * MS)?;
     let t = eth()?;
     let (mmio, mmio_size, bus_n) = (t.mmio, t.mmio_size, t.port);
-    if t.bypass_sid.is_none() {
-        dart_bypass(t);
+    match t.bypass_sid {
+        None => dart_bypass(t),
+        Some(sid) => dart_stream_bypass(t, sid),
     }
     let e = ecam(t);
     let br = Bdf::new(0, t.port, 0).ok_or("bad bridge address")?;

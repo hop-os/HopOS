@@ -29,6 +29,12 @@ HOPOS_STAMP=B sh "$DIR/image/flip-bundle.sh" virt >"$ART/bundle.log" 2>&1 || {
 	exit 1
 }
 cp "$DIR/target/hopos-virt.flip" "$ART/b.flip"
+# Kern C, voor protocol 2 (B -> C met acks per blok).
+HOPOS_STAMP=C sh "$DIR/image/flip-bundle.sh" virt >>"$ART/bundle.log" 2>&1 || {
+	echo "ROOD: geen bundel C"
+	exit 1
+}
+cp "$DIR/target/hopos-virt.flip" "$ART/c.flip"
 HOPOS_STAMP=A cargo build --quiet --release --target "$TARGET" -p hopos --features board-qemuvirt
 cp "$DIR/target/$TARGET/release/hopos" "$ART/kern-a.elf"
 
@@ -45,9 +51,9 @@ qemu-system-aarch64 -M virt,gic-version=3,highmem-ecam=off,virtualization=on \
 QPID=$!
 trap 'kill $QPID 2>/dev/null || true' EXIT INT TERM
 
-python3 - "$PORT" "$ART/b.flip" "$ART/console.log" <<'PY'
+python3 - "$PORT" "$ART/b.flip" "$ART/console.log" "$ART/c.flip" <<'PY'
 import hashlib, socket, sys, time
-port, bundle, logp = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+port, bundle, logp, bundle_c = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 data = open(bundle, "rb").read()
 sha = hashlib.sha256(data).hexdigest()
 for _ in range(100):
@@ -96,5 +102,29 @@ for i in range(0, len(data), 512):
 print(f"   {len(data)} bytes verstuurd in {time.time() - t0:.1f} s")
 for m in ("HOPOS_DEBUGFLIP_GOT", "HOPOS_FLIP_STAGED", "HOPOS_DEBUGFLIP_OK", "HOPOS_FLIP_JUMP gen=2", "HOPOS_FLIP_BOOT gen=2", "stamp=B"):
     need(m, 60)
-print("GROEN: flip over de console, kern A -> kern B")
+# Protocol 2: B -> C, blokken van 4 KiB met een ack per blok.
+need("HOPOS_DEBUGFLIP_UP", 30)
+data = open(bundle_c, "rb").read()
+sha = hashlib.sha256(data).hexdigest()
+def fnv1a(b):
+    h = 0x811C9DC5
+    for c in b:
+        h = ((h ^ c) * 0x01000193) & 0xFFFFFFFF
+    return h
+mark = len(buf)
+s.sendall(f"\nHOPFLIP2 {len(data):x} {sha} 1000\n".encode())
+need("HOPOS_DEBUGFLIP_READY", 10)
+blk = 4096
+for i in range((len(data) + blk - 1) // blk):
+    chunk = data[i * blk:(i + 1) * blk]
+    want = f"HOPOS_DEBUGFLIP_ACK {i:x} {fnv1a(chunk):08x}"
+    s.sendall(f"D{i:x}\n".encode() + chunk)
+    if not pump(want, 10):
+        print(f"ROOD: geen goede ack voor blok {i} ({want})")
+        sys.exit(1)
+s.sendall(b"E\n")
+print(f"   protocol 2: {len(data)} bytes, elk blok bevestigd")
+for m in ("HOPOS_FLIP_JUMP gen=3", "HOPOS_FLIP_BOOT gen=3", "stamp=C"):
+    need(m, 60)
+print("GROEN: flip over de console, kern A -> B (protocol 1) -> C (protocol 2)")
 PY

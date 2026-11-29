@@ -349,6 +349,10 @@ impl Board for Apple {
         console::read()
     }
 
+    fn bringup_report(&self) {
+        pcie::dart_report();
+    }
+
     fn firmware(&self) -> &'static str {
         "boot: iBoot or m1n1 (boot_args in x0, ADT), no PSCI, VHE-only EL2, 48-bit identity map"
     }

@@ -70,6 +70,7 @@ fn fake_now() -> u64 {
             let at = Pa(base + LSID_BASE as u64 + id * LSID_STRIDE as u64 + 0x18);
             dev::write32(at, 0);
         }
+        dev::write32(Pa(base + 0x50), 0); // de reset loopt af
     }
     TICKS.with(|t| {
         t.set(t.get() + 1000);

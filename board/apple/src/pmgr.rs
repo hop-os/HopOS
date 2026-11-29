@@ -47,6 +47,10 @@ const DIE_STEP: u64 = 0x20_0000_0000;
 
 const _: () = assert!(OFF_NAME + 16 == REC);
 
+/// Zo diep volgt `set_mode` de ouders (een kring in de tabel mag niet
+/// eindeloos lopen).
+const MAX_DEPTH: u32 = 16;
+
 /// De wachttijd op een standwissel.
 const POLL_NS: u64 = 10_000_000;
 
@@ -145,7 +149,14 @@ impl<'a> Pmgr<'a> {
     /// Eén device in stand `mode`, ouders eerst bij aanzetten en laatst bij
     /// uitzetten. Virtuele devices hebben geen register.
     fn set_mode(&self, die: u64, id: u16, mode: u32, depth: u32) -> bool {
-        if id == 0 || depth > 8 {
+        // De M6 (ADT 29-11): APCIE_GP_AUS5 heeft elf generaties boven zich,
+        // de meeste virtueel (AFISOCNI, AFINS, PIOGW, ...); bij 8 stopte dit
+        // stil en ging geen enkel APCIE-domein aan.
+        if id == 0 {
+            return false;
+        }
+        if depth > MAX_DEPTH {
+            cpu::println!("pmgr: device id {id} is deeper than {MAX_DEPTH} parents, stopping");
             return false;
         }
         let Some(r) = self.find(id) else {

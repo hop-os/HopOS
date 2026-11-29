@@ -386,11 +386,18 @@ impl Ses {
     pub(crate) fn schedule(&self, hw: &Hw) {
         let r = hw.regs;
         r.enable.write(0);
-        let q = r.job_queue.read();
         // Altijd opnieuw inschrijven, nooit "staat er al" concluderen: de
         // hardware laat een opgepakte job achter als 0x00, en dat is voor
         // een sessie op slot 0 niet te onderscheiden van een wachtende job.
-        // Wie daarop vertrouwt schrijft nooit een tweede beurt (22-09).
+        // Wie daarop vertrouwt schrijft nooit een tweede beurt (22-09). Een
+        // plaats met nul cores is dus nooit een job: die maken we leeg, anders
+        // blijft er "slot 0, nul cores" staan (O6N 29-11).
+        let mut q = r.job_queue.read();
+        for i in 0..JOB_SLOTS {
+            if (q >> (i * 8 + 4)) & 0xf == 0 {
+                q |= JOB_INVALID << (i * 8);
+            }
+        }
         let me = u32::from(self.lsid);
         let slot = (0..JOB_SLOTS)
             .find(|&i| job_slot_lsid(q, i) == me)

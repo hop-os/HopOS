@@ -134,7 +134,9 @@ impl<F: Firmware> Device<F> {
         // Software-reset, dan de scheduler aan met een lege job-queue. Een
         // VPU die nog een job van vóór een kern-flip vasthoudt, zou anders
         // meteen in het geheugen van de vorige wereld graven.
+        // Eerst de reset laten aflopen: anders wist hij de lege queue weer.
         regs.reset.write(1);
+        let _ = dev::poll_until(now, 10_000_000, || regs.reset.read() & 1 == 0);
         regs.clk_force.write(0);
         regs.job_queue.write(EMPTY_JOB_QUEUE);
         dev::mb();

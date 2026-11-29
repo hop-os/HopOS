@@ -36,8 +36,8 @@
 //! `src/nvme.c`, Linux `drivers/nvme/host/apple.c`.
 
 use super::{
-    CC_EN, CC_SHN_MASK, Cmd, Error, IO_READ, Nvme, Q_ENTRIES, Queue, Result, Transport, Window,
-    write_lo_hi,
+    CC_EN, CC_SHN_MASK, CSTS_RDY, Cmd, Error, IO_READ, Nvme, Q_ENTRIES, Queue, Result, Transport,
+    Window, write_lo_hi,
 };
 use core::fmt;
 use core::mem::{offset_of, size_of};
@@ -352,7 +352,22 @@ impl<C: Coprocessor> Nvme<Apple<C>> {
         self.started = false;
         self.dead = false;
         self.window = None;
-        if let Err(e) = self.x.cop.boot() {
+        // De M6 na een warme flip: een sessie die nog leeft (zijn kern loopt,
+        // BOOT_STATUS OK, de controller aan en niet in shutdown; iBoot laat
+        // hem met CC.SHN achter) meteen adopteren, zonder wekbericht. Het
+        // wachten op een HELLO die niet komt kostte een seconde, en Hop, die
+        // over de flip doorloopt, gaf het na 3 s zonder kern op (29-11).
+        // Alleen bij de M6-indeling; de M4 neemt zijn bewezen pad.
+        let (a, r) = (self.x.regs(), self.regs());
+        let cc = r.cc.read();
+        let live = self.x.cfg.secure_regs
+            && a.boot_status.read() == BOOT_STATUS_OK
+            && cc & CC_EN != 0
+            && cc & CC_SHN_MASK == 0
+            && r.csts.read() & CSTS_RDY != 0;
+        if live && self.x.cop.adopt() {
+            // Overgenomen; de controller gaat hieronder gewoon opnieuw op.
+        } else if let Err(e) = self.x.cop.boot() {
             // Een coprocessor die midden in een gesprek zit (de M6 na een
             // warme flip, 29-11: "no message while waiting for HELLO" met
             // CSTS.RDY 1 en BOOT_STATUS OK) antwoordt niet op het

@@ -75,7 +75,9 @@ impl Coprocessor for AnsRtkit {
     fn adopt(&mut self) -> bool {
         let ok = self.0.adopt();
         if ok {
-            println!("disk: the ANS was running and sent no HELLO, adopting its session (aura)");
+            println!(
+                "disk: the ANS session of the previous kernel is live, adopting it (aura rtkit_boot_or_adopt)"
+            );
         }
         ok
     }

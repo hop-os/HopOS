@@ -65,6 +65,7 @@ BOARDS = {
                      tags={'sharegroup': 'system'},
                      wire=100 * MIB, slow=3),
     'm4': dict(name='M4', ip='192.168.1.122', section='Mac mini M4', shares=2048, big=True, disk=64),
+    'm6': dict(name='M6', ip='192.168.1.91', section='Mac mini M6', shares=2048, big=True, disk=64),
 }
 
 # De rijen: sleutel, tabel, rijnaam, en de voorvoegsels waaronder oudere

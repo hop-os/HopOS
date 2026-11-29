@@ -349,6 +349,54 @@ pub struct Rtkit {
     bufs: [Buf; SYS_EPS],
     /// Applicatie-endpoints waarop iets binnenkwam, één bit per endpoint.
     app_seen: [u64; 4],
+    /// De mailbox van een `iop,ascwrap-v8` (de M6): een "postoffice" van
+    /// 128 bytes elders (aura `src/asc.c`), in plaats van die op
+    /// `base + MBOX_OFF`.
+    postoffice: Option<Pa>,
+}
+
+/// De postoffice-mailbox van ascwrap-v8 (aura `src/asc.c`): ontvangen met
+/// één `ldp` op +0x00, versturen met één `stp` op +0x10, en de stand op
+/// +0x20 (RX [3:0], ruimte om te zenden [11:8]).
+const PO_SEND: u64 = 0x10;
+const PO_STATUS: u64 = 0x20;
+const PO_RX: u32 = 0xf;
+const PO_TX: u32 = 0xf00;
+
+/// Het oslog-endpoint van v8 vraagt een buffer met type 1 in [63:56], de
+/// maat in [55:36] en een adres >> 12 in [35:0] (aura `src/rtkit.c`).
+const OSLOG_BUFFER_REQUEST: u64 = 1;
+
+/// Een paar woorden in één keer, zoals de postoffice wil.
+fn store_pair(at: Pa, a: u64, b: u64) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `at` is de postoffice-mailbox (Device, van de bouwer) of in
+    // een toets gewoon geheugen; 16 bytes, gealigneerd.
+    unsafe {
+        core::arch::asm!("stp {a}, {b}, [{p}]", a = in(reg) a, b = in(reg) b, p = in(reg) at.0, options(nostack));
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        dev::write64(at, a);
+        dev::write64(at.add(8), b);
+    }
+}
+
+/// Een paar woorden in één keer lezen.
+fn load_pair(at: Pa) -> (u64, u64) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let (a, b): (u64, u64);
+        // SAFETY: als `store_pair`.
+        unsafe {
+            core::arch::asm!("ldp {a}, {b}, [{p}]", a = out(reg) a, b = out(reg) b, p = in(reg) at.0, options(nostack, readonly));
+        }
+        (a, b)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        (dev::read64(at), dev::read64(at.add(8)))
+    }
 }
 
 impl Rtkit {
@@ -385,7 +433,20 @@ impl Rtkit {
             ap_power: 0,
             bufs: [Buf::default(); SYS_EPS],
             app_seen: [0; 4],
+            postoffice: None,
         })
+    }
+
+    /// Een `iop,ascwrap-v8`: de mailbox is de postoffice op `mbox` (ADT:
+    /// `reg[2]` plus het nummer en de bank uit `msgbox-*`; het board
+    /// rekent).
+    ///
+    /// # Safety
+    ///
+    /// `mbox` is die postoffice, gemapt als Device voor minstens 0x24 bytes
+    /// en voor altijd.
+    pub unsafe fn use_postoffice(&mut self, mbox: Pa) {
+        self.postoffice = Some(mbox);
     }
 
     /// De naam uit [`new`](Self::new).
@@ -409,6 +470,15 @@ impl Rtkit {
     /// gelezen als de mailbox vol is: op de blije weg kost dit twee
     /// schrijfacties.
     fn post(&mut self, ep: u8, msg: u64) -> Result {
+        if let Some(po) = self.postoffice {
+            let room = || dev::read32(po.add(PO_STATUS)) & PO_TX != 0;
+            if !room() && !dev::poll_until(self.now, SEND_TIMEOUT_NS, room) {
+                return Err(Error::MailboxFull { name: self.name });
+            }
+            dev::mb();
+            store_pair(po.add(PO_SEND), msg, u64::from(ep));
+            return Ok(());
+        }
         let m = self.mbox();
         let room = || m.a2i_control.read() & MBOX_FULL == 0;
         if !room() && !dev::poll_until(self.now, SEND_TIMEOUT_NS, room) {
@@ -424,6 +494,14 @@ impl Rtkit {
     /// hierover, zodat een tijdstempel altijd bij een blik in de inbox hoort.
     fn step(&mut self) -> (u64, Option<(u8, u64)>) {
         let t = (self.now)();
+        if let Some(po) = self.postoffice {
+            if dev::read32(po.add(PO_STATUS)) & PO_RX == 0 {
+                return (t, None);
+            }
+            let (msg, w1) = load_pair(po);
+            dev::mb();
+            return (t, Some(((w1 & 0xff) as u8, msg)));
+        }
         let m = self.mbox();
         if m.i2a_control.read() & MBOX_EMPTY != 0 {
             return (t, None);
@@ -541,6 +619,9 @@ impl Rtkit {
                 }
                 return self.give_buffer(ep, msg);
             }
+            EP_OSLOG if self.postoffice.is_some() && msg >> 56 == OSLOG_BUFFER_REQUEST => {
+                return self.give_oslog(msg);
+            }
             EP_IOREPORT => match t {
                 MSG_BUFFER_REQUEST => return self.give_buffer(ep, msg),
                 // Onbekend maar moet bevestigd worden (m1n1 doet hetzelfde).
@@ -574,6 +655,41 @@ impl Rtkit {
         self.app_seen
             .get(usize::from(ep / 64))
             .is_some_and(|w| w & (1 << (ep % 64)) != 0)
+    }
+
+    /// De oslog-buffer van een v8 (aura `rtkit_handle_oslog_request`): met
+    /// een adres heeft hij er zelf een en antwoorden we niet; zonder geven
+    /// we er een uit de pool en melden hem.
+    fn give_oslog(&mut self, msg: u64) -> Result {
+        let size = (msg >> 36) & 0xf_ffff;
+        let iova = (msg & 0xf_ffff_ffff) << 12;
+        let ep = EP_OSLOG;
+        if iova != 0 {
+            if let Some(slot) = self.bufs.get_mut(usize::from(ep)) {
+                *slot = Buf {
+                    pa: Pa(iova),
+                    size: 0,
+                };
+            }
+            return Ok(());
+        }
+        let want = size.max(1).next_multiple_of(BUF_ALIGN);
+        let pa = Pa(self.pool.take(want, BUF_ALIGN).ok_or(Error::NoRoom {
+            name: self.name,
+            ep,
+            size: want,
+        })?);
+        dev::clear(pa, want as usize);
+        dev::push(pa, want as usize);
+        if let Some(slot) = self.bufs.get_mut(usize::from(ep)) {
+            *slot = Buf { pa, size: want };
+        }
+        self.post(
+            ep,
+            (OSLOG_BUFFER_REQUEST << 56)
+                | ((size & 0xf_ffff) << 36)
+                | ((pa.0 >> 12) & 0xf_ffff_ffff),
+        )
     }
 
     /// Beantwoordt een geheugenverzoek. Het verzoek draagt een maat in

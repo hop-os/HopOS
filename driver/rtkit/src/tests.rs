@@ -313,3 +313,24 @@ fn boot_again_after_sleep_starts_clean() {
     assert_eq!(rt.iop_power, POWER_ON);
     assert_ne!(rt.crash_buf().pa, first);
 }
+
+#[test]
+fn postoffice_sends_and_receives_pairs() {
+    // aura `src/asc.c`, ascwrap-v8: ontvangen op +0x00 (ldp), versturen op
+    // +0x10 (stp), stand op +0x20 (RX [3:0], TX-ruimte [11:8]).
+    let p = pool(0x10_0000);
+    let mut rt = rtkit(&p);
+    let mut po = vec![0u64; 8];
+    let base = Pa(po.as_mut_ptr() as usize as u64);
+    // SAFETY: het blok ligt in RAM dat de test overleeft.
+    unsafe { rt.use_postoffice(base) };
+    dev::write32(base.add(0x20), 0x100);
+    rt.send(0x20, 0x1234_5678).unwrap();
+    assert_eq!((po[2], po[3]), (0x1234_5678, 0x20));
+    po[0] = 0xabcd;
+    po[1] = 0x21;
+    dev::write32(base.add(0x20), 0x101);
+    let mut got = None;
+    rt.poll(&mut |ep, m| got = Some((ep, m))).unwrap();
+    assert_eq!(got, Some((0x21, 0xabcd)));
+}

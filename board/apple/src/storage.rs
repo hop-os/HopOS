@@ -161,14 +161,25 @@ fn wire_lines(ints: &[u8], disk: &mut Disk) -> Result<(), Error> {
 /// Eén poging: de mailbox, de controller, en `start`. Weigert `start`, dan
 /// gaat de coprocessor eerst netjes in slaap (m1n1's volgorde: slaap, dán
 /// de power-reset).
-fn open(asc: u64, nvmmu: u64, nvme: u64, secure: (bool, bool)) -> Result<Disk, &'static str> {
+fn open(
+    asc: u64,
+    nvmmu: u64,
+    nvme: u64,
+    secure: (bool, bool),
+    postoffice: Option<u64>,
+) -> Result<Disk, &'static str> {
     let (secure_bar, secure_regs) = secure;
     // SAFETY: `asc` is `/arm-io/ans` reg[0] (GEMETEN 29-08: 0x4_8160_0000),
     // onder 512 GB en dus Device-gemapt; ANS_POOL is van deze coprocessor
     // alleen, Normal-NC, en staat in het SART-venster dat `probe_disk` net
     // opende.
-    let rt = unsafe { Rtkit::new(Pa(asc), "ans", Pa(ANS_POOL.0), ANS_POOL.1, now) }
+    let mut rt = unsafe { Rtkit::new(Pa(asc), "ans", Pa(ANS_POOL.0), ANS_POOL.1, now) }
         .map_err(|_| "rtkit pool refused")?;
+    if let Some(po) = postoffice {
+        // SAFETY: `postoffice` rekent binnen `/arm-io/ans` reg[2] (de M6:
+        // 0x3_1600_0000, onder 512 GB en dus Device-gemapt).
+        unsafe { rt.use_postoffice(Pa(po)) };
+    }
     let cfg = Config {
         nvme: Pa(nvme),
         nvmmu: Pa(nvmmu),
@@ -194,6 +205,33 @@ fn open(asc: u64, nvmmu: u64, nvme: u64, secure: (bool, bool)) -> Result<Disk, &
     }
 }
 
+/// De postoffice-mailbox van een `iop,ascwrap-v8` (de M6; aura
+/// `asc_init`): `reg[2]` plus (2 * nummer + !postoffice) * 0x80, en 0x10000
+/// erbij als hij niet de alias-bank gebruikt. `None` voor de oude mailbox.
+fn postoffice(t: &fw::adt::Adt<'_>, node: fw::adt::Node) -> Option<u64> {
+    if !fwinfo::compatible(t, node, "iop,ascwrap-v8") {
+        return None;
+    }
+    // Zowel een u32 als "true"/"false" komen voor.
+    let flag = |name| match t.prop(node, name) {
+        None => false,
+        Some(b) if b.len() == 4 => b.iter().any(|&x| x != 0),
+        Some(b) => b.starts_with(b"true"),
+    };
+    let num = u64::from(t.u32(node, "msgbox-mailbox-num").unwrap_or(0));
+    let (base, size) = t.reg("/arm-io/ans", 2)?;
+    let mut off = (2 * num + u64::from(!flag("msgbox-using-postoffice"))) * 0x80;
+    if !flag("msgbox-using-alias") {
+        off += 0x1_0000;
+    }
+    if off + 0x24 > size {
+        println!("disk: ascwrap-v8 mailbox {num} lies outside reg[2] ({size:#x})");
+        return None;
+    }
+    println!("disk: ascwrap-v8 mailbox {num} at {:#x}", base + off);
+    Some(base + off)
+}
+
 /// Brengt de ANS op en geeft het venster na de partities van macOS.
 /// `Ok(None)` = geen ANS, geen gat, of `hopos.disk=off`.
 pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
@@ -210,14 +248,18 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
     };
     let reg = |i| t.reg("/arm-io/ans", i).map_or(0, |r| r.0);
     let (asc, nvmmu) = (reg(0), reg(3));
-    // M4 (`nvme-secure-bar`): NVMe in reg[9]; M1-M3: één venster, reg[3].
-    let nvme = match reg(9) {
-        0 => nvmmu,
-        n => n,
-    };
     let secure_bar = t.prop(node, "nvme-secure-bar").is_some();
-    // De M6: de queue-registers 0x4000 hoger (aura, driver/nvme apple.rs).
+    // De M6: de queue-registers 0x4000 hoger (aura, driver/nvme apple.rs),
+    // en NVMe in hetzelfde venster als de NVMMU (aura: reg[9] alleen bij
+    // secure-bar; de M6 heeft een reg[9] die iets anders is, 29-11: een
+    // abort op 0x2_0002_9120).
     let secure_regs = t.prop(node, "nvme-secure-reg-layout").is_some();
+    // M4 (`nvme-secure-bar`): NVMe in reg[9]; M1-M3 en de M6: reg[3].
+    let nvme = match reg(9) {
+        n if secure_bar && n != 0 => n,
+        _ => nvmmu,
+    };
+    let postoffice = postoffice(&t, node);
     let (sart, _) = t
         .reg("/arm-io/sart-ans", 0)
         .ok_or(Error::Disk("no /arm-io/sart-ans"))?;
@@ -240,7 +282,7 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
             Error::Disk("SART would not open a window for the queues")
         })?;
 
-    let mut disk = match open(asc, nvmmu, nvme, (secure_bar, secure_regs)) {
+    let mut disk = match open(asc, nvmmu, nvme, (secure_bar, secure_regs), postoffice) {
         Ok(d) => d,
         Err(why) => {
             crate::serror_check("the first ANS open");
@@ -251,7 +293,7 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
             }
             dev::delay(now, 100_000_000);
             crate::serror_check("the ANS reset");
-            open(asc, nvmmu, nvme, (secure_bar, secure_regs)).map_err(Error::Disk)?
+            open(asc, nvmmu, nvme, (secure_bar, secure_regs), postoffice).map_err(Error::Disk)?
         }
     };
     let mut block = [0u8; 4096];

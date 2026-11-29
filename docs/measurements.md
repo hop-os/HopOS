@@ -629,6 +629,78 @@ Bord:
 - Console op 5555: `hopos.replay=45`.
 - Geïnstalleerd image: D4b. Er is een nieuw image met main nodig.
 
+## Mac mini M6
+
+Opzet: 3.2.3, 29-11, tools/meet. Vitals met 2 cores, 128 MiB. Over de draad
+tegen de O6N (bench-serve :9000, vitals :8090). Eerste meting: de M6 kwam
+op 29-11 op het netwerk.
+
+**Vitals**
+
+| Meting | Nu | Hoogste v3 | v2 |
+| --- | --- | --- | --- |
+| cpu, Msteps/s | | | |
+| smp, speedup | | | |
+| burn begin → eind, Msteps/s | | | |
+| membw copy / triad, GB/s | | | |
+| memlat 32 KB / 2 MB / 8 MB, ns | | | |
+| alloc, allocs/s | | | |
+| storm, conn/s (p99 ms) | | | |
+| rtt naar de kern p50 / p99, µs | | | |
+| timer 1 ms, overslaap p50 / p99, µs | | | |
+| idle, wekken/s | | | |
+| disk schrijven / lezen / 4 KiB schrijven, MB/s | | | |
+
+**Netwerk**
+
+| Meting | Nu | Hoogste v3 | v2 |
+| --- | --- | --- | --- |
+| De node in, MB/s | | | |
+| De node uit, MB/s | | | |
+| rtt over de draad p50 / p99 / koud, µs | | | |
+| Storm over de draad, conn/s (p99 ms) | | | |
+| Verbindingscyclus p50, ms | | | |
+| Storm, hairpin naar zichzelf, conn/s (p99 ms) | | | |
+
+**In de node**
+
+| Meting | Nu | Hoogste v3 | v2 |
+| --- | --- | --- | --- |
+| App naar app, MB/s | | | |
+| rtt warm p50 / p99, µs | | | |
+| rtt koud p50, µs | | | |
+| App naar app, 40 GiB, MB/s | | | |
+
+**Watchdog**
+
+| Meting | v3 | v2 | Run |
+| --- | --- | --- | --- |
+| Watchdogtoets (meetkern `wdtest`: Hop stopt na 60 s) | | | |
+
+**Opslag**
+
+| Meting | Nu | Hoogste v3 | v2 |
+| --- | --- | --- | --- |
+| Rauw 1 MiB, schrijven / lezen, MB/s | | | |
+| hopfs 1 MiB, schrijven / lezen, MB/s | | | |
+| Sequentieel 1 GiB, schrijven / lezen, MB/s | | | |
+| Willekeurig 4 KiB, schrijven / lezen, IOPS | | | |
+| Kern naar app zonder schijf (`hole=1`), MB/s | | | |
+| App-opslag 256 MiB, schrijven / lezen / 4 KiB schrijven, MB/s | | | |
+| 4 KiB schrijven als RPC-lus, MB/s | | | |
+| Willekeurig 4 KiB lezen door 1 app, per call / bundel 4 / bundel 16, opdrachten/s | | | |
+| Idem 4 apps, opdrachten/s | | | |
+| Idem 6 apps, opdrachten/s | | | |
+| Idem zonder schijf (`hole=1`), 1 / 2 / 4 / 6 apps per call, opdrachten/s | | | |
+| Replica (SQLite op HopFS), persist-proef, ms | | | |
+
+Bord:
+- Mac18,5 J873g, t8152, 12 cores, 24 GB. Flips over de debugkabel en, in
+  debugflip-modus, over tcp/5556 (`image/apple/debugflip.py --net`).
+- NIC: RTL8125CP op APCIe poort 2 (recept van aurora-silicon), DMA door de
+  DART van apcie2 met een identity-map op SID 1.
+- Opslag: ANS met `nvme-secure-reg-layout` en SART v4.
+
 ## QEMU virt
 
 Opzet: 29-09, `sh tools/qemu-test-bench.sh`, TCG op een Mac M-serie, 4

@@ -72,6 +72,13 @@ impl Coprocessor for AnsRtkit {
     fn sleep(&mut self) -> Result<(), Self::Error> {
         self.0.sleep(&mut ignore)
     }
+    fn adopt(&mut self) -> bool {
+        let ok = self.0.adopt();
+        if ok {
+            println!("disk: the ANS was running and sent no HELLO, adopting its session (aura)");
+        }
+        ok
+    }
     fn crashlog(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         write!(out, "{}", self.0.crashlog())
     }

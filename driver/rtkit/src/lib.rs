@@ -659,6 +659,20 @@ impl Rtkit {
             .is_some_and(|w| w & (1 << (ep % 64)) != 0)
     }
 
+    /// Neemt het gesprek over van een coprocessor die al draait maar niet
+    /// op het wekbericht antwoordt (aura `rtkit_boot_or_adopt`: "running
+    /// IOP sent no HELLO, adopting its session"): de M6 na een warme flip.
+    /// Alleen als zijn kern loopt; de buffers van het vorige leven blijven
+    /// van hem, wij beantwoorden vanaf hier wat binnenkomt.
+    pub fn adopt(&mut self) -> bool {
+        if self.cpu().control.read() & CPU_START == 0 {
+            return false;
+        }
+        self.iop_power = POWER_ON;
+        self.ap_power = POWER_ON;
+        true
+    }
+
     /// De oslog-buffer van een v8 (aura `rtkit_handle_oslog_request`): met
     /// een adres heeft hij er zelf een en antwoorden we niet; zonder geven
     /// we er een uit de pool en melden hem.

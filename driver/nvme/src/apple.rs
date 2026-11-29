@@ -62,6 +62,13 @@ pub trait Coprocessor {
     /// In slaap: AP-kant stil, coprocessor slapen, zijn kern stil.
     fn sleep(&mut self) -> core::result::Result<(), Self::Error>;
 
+    /// Het lopende gesprek overnemen van een coprocessor die niet op het
+    /// wekbericht antwoordt (aura `rtkit_boot_or_adopt`). `false`: kan niet
+    /// (hij draait niet), standaard.
+    fn adopt(&mut self) -> bool {
+        false
+    }
+
     /// Schrijft zijn crashlog naar `out`, als hij er een heeft.
     fn crashlog(&self, out: &mut dyn fmt::Write) -> fmt::Result {
         let _ = out;
@@ -348,14 +355,20 @@ impl<C: Coprocessor> Nvme<Apple<C>> {
         if let Err(e) = self.x.cop.boot() {
             // Een coprocessor die midden in een gesprek zit (de M6 na een
             // warme flip, 29-11: "no message while waiting for HELLO" met
-            // CSTS.RDY 1) antwoordt niet op het wekbericht. iBoot en aura
-            // laten hem stil achter; dat doen we hier zelf: slapen (AP
-            // quiesced, IOP sleep), en dan nog één keer wekken. Lukt het
-            // slapen niet, dan is de eerste fout het antwoord.
-            if self.x.cop.sleep().is_err() {
-                return Err(Error::Transport(e));
+            // CSTS.RDY 1 en BOOT_STATUS OK) antwoordt niet op het
+            // wekbericht. Eerst zoals aura: een draaiende met een gezonde
+            // NVMe-kant adopteren, en de controller hieronder gewoon opnieuw
+            // opzetten (`adopted -> setup_controller`). Anders slapen (AP
+            // quiesced, IOP sleep) en nog één keer wekken; lukt het slapen
+            // niet, dan is de eerste fout het antwoord. (Slapen en wekken
+            // alleen gaf op de M6 geen HELLO: flipb, 29-11.)
+            let healthy = self.x.regs().boot_status.read() == BOOT_STATUS_OK;
+            if !(healthy && self.x.cop.adopt()) {
+                if self.x.cop.sleep().is_err() {
+                    return Err(Error::Transport(e));
+                }
+                self.x.cop.boot().map_err(Error::Transport)?;
             }
-            self.x.cop.boot().map_err(Error::Transport)?;
         }
 
         // Dan wachten tot de NVMe-kant van de firmware er staat. Dit hoort ná

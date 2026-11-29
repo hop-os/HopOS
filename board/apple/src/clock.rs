@@ -123,6 +123,11 @@ impl fmt::Display for Error {
 /// Vol is de snelste p-state binnen de cap (bij gelijke MHz de hoogste),
 /// stil de traagste: zo doet de volgorde van de tabel er niet toe.
 pub fn plan(mhz: [&[u32]; 2], cap_mhz: Option<u32>) -> Result<Plan, Error> {
+    plan_from(mhz, cap_mhz, 1)
+}
+
+/// [`plan`] met de stand van het eerste tabelwoord (`chip::Dvfs::first`).
+pub fn plan_from(mhz: [&[u32]; 2], cap_mhz: Option<u32>, first: u64) -> Result<Plan, Error> {
     let mut p = Plan {
         full: [(0, 0); 2],
         quiet: [(0, 0); 2],
@@ -130,7 +135,7 @@ pub fn plan(mhz: [&[u32]; 2], cap_mhz: Option<u32>) -> Result<Plan, Error> {
     };
     for (cluster, t) in mhz.iter().enumerate() {
         let n = t.len().min(MAX_STATES);
-        let ps = |i: usize| i as u64 + 1;
+        let ps = |i: usize| i as u64 + first;
         let known = t.iter().take(n).enumerate().filter(|(_, m)| **m > 0);
         let quiet = known
             .clone()
@@ -176,6 +181,8 @@ pub fn plan(mhz: [&[u32]; 2], cap_mhz: Option<u32>) -> Result<Plan, Error> {
 pub struct PstateKnob {
     plan: Plan,
     base: [Pa; 2],
+    /// `chip::Dvfs::verify_ns`.
+    verify_ns: u64,
 }
 
 impl PstateKnob {
@@ -184,7 +191,7 @@ impl PstateKnob {
     fn set(&mut self, to: [(u64, u32); 2]) -> Option<Level> {
         let mut ok = true;
         for (b, (ps, _)) in self.base.iter().zip(to) {
-            ok &= switch(*b, ps);
+            ok &= switch(*b, ps, self.verify_ns);
         }
         ok.then(|| Level {
             value: to[1].1,
@@ -193,8 +200,10 @@ impl PstateKnob {
     }
 }
 
-/// Het recept van Linux op één cluster: BUSY af, PS1 en SET, schrijven.
-fn switch(base: Pa, ps: u64) -> bool {
+/// Het recept van Linux op één cluster: BUSY af, PS1 en SET, schrijven;
+/// met `verify_ns` (de M6) daarna wachten tot BUSY af is en PS1 de stand
+/// leest (aurora `apple_soc_cpufreq_set_pstate`).
+fn switch(base: Pa, ps: u64, verify_ns: u64) -> bool {
     let a = base.add(CL_PSTATE);
     if !dev::poll_until(cpu::idle::now, BUSY_NS, || dev::read64(a) & PS_BUSY == 0) {
         return false;
@@ -205,7 +214,11 @@ fn switch(base: Pa, ps: u64) -> bool {
     }
     dev::write64(a, (v & !PS1) | PS_SET | (ps & PS1));
     dev::mb();
-    true
+    verify_ns == 0
+        || dev::poll_until(cpu::idle::now, verify_ns, || {
+            let r = dev::read64(a);
+            r & PS_BUSY == 0 && r & PS1 == ps
+        })
 }
 
 /// De knop voor de regel `HOPOS_CLOCK_UP`.
@@ -249,12 +262,44 @@ fn table(raw: &[u8], out: &mut [u32; MAX_STATES]) -> usize {
     n
 }
 
+/// De p-state die elke cluster nu vraagt (PS1 van het commando-register),
+/// als tekst: "E 2, P 3"; `?` waar er geen blok is.
+pub(crate) fn boot_states() -> BootStates {
+    let mut out = [None; 2];
+    {
+        for (c, o) in out.iter_mut().enumerate() {
+            *o = (0..fwinfo::cpus())
+                .find(|&i| fwinfo::is_p_core(i) == (c == 1))
+                .and_then(fwinfo::cpu_impl)
+                .filter(|&a| a != 0)
+                .map(|imp| dev::read64(Pa(cluster_base(imp)).add(CL_PSTATE)) & PS1);
+        }
+    }
+    BootStates(out)
+}
+
+/// Zie [`boot_states`].
+pub(crate) struct BootStates([Option<u64>; 2]);
+
+impl fmt::Display for BootStates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, (name, v)) in NAMES.iter().zip(self.0).enumerate() {
+            let sep = if i == 0 { "" } else { ", " };
+            match v {
+                Some(v) => write!(f, "{sep}{name} {v}")?,
+                None => write!(f, "{sep}{name} ?")?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// De knop van deze boot: de tabellen en de clusterblokken uit de ADT.
 /// `asked` is of `hopos.pstate` gezet is (op een niet gemeten chip de
 /// enige weg naar een knop).
 pub(crate) fn knob(cap_mhz: Option<u32>, asked: bool) -> Result<PstateKnob, Error> {
     let chip = &crate::chip::CHIP;
-    if !chip.measured && !asked {
+    if !chip.dvfs.known && !asked {
         return Err(Error::NotMeasured { soc: chip.soc });
     }
     let t = fwinfo::adt().ok_or(Error::NoTable { cluster: 0 })?;
@@ -278,19 +323,37 @@ pub(crate) fn knob(cap_mhz: Option<u32>, asked: bool) -> Result<PstateKnob, Erro
             .ok_or(Error::NoTable { cluster: c })?;
         *b = Pa(cluster_base(imp));
     }
-    let plan = plan(
+    let plan = plan_from(
         [
             mhz[0].get(..n[0]).unwrap_or_default(),
             mhz[1].get(..n[1]).unwrap_or_default(),
         ],
         cap_mhz,
+        chip.dvfs.first,
     )?;
-    Ok(PstateKnob { plan, base })
+    Ok(PstateKnob {
+        plan,
+        base,
+        verify_ns: chip.dvfs.verify_ns,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// De M6 (ADT voltage-states1 en -5, aurora j873g.dts): het eerste
+    /// woord is stand 2; E 972..2940, P/M 1440..
+    #[test]
+    fn the_m6_tables_start_at_state_two() {
+        let e = [972, 1152, 1584, 1980, 2304, 2640, 2940];
+        let p = [1440, 1728, 2040, 2340, 2640, 2940, 3216, 3468, 3696];
+        let plan = plan_from([&e, &p], None, 2).unwrap();
+        assert_eq!(plan.quiet, [(2, 972), (2, 1440)]);
+        assert_eq!(plan.full, [(8, 2940), (10, 3696)]);
+        let capped = plan_from([&e, &p], Some(3000), 2).unwrap();
+        assert_eq!(capped.full, [(8, 2940), (7, 2940)]);
+    }
 
     /// De M4: 8 E-states en 20 P-states; de getallen van 01-10 (E 5 = 2172,
     /// P 6 = 2352) op hun plek, de rest oplopend.

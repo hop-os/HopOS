@@ -40,6 +40,27 @@ pub struct Chip {
     /// probe meldt wat de ADT over de APCIe zegt en start geen NIC
     /// ([`crate::pcie::survey`]).
     pub eth: Option<Eth>,
+    /// Hoe de p-states van deze chip werken.
+    pub dvfs: Dvfs,
+}
+
+/// De p-states van een chip: waar de tabel begint, en of elk verzoek
+/// geverifieerd en de boot-tune van de M4 gedaan wordt.
+pub struct Dvfs {
+    /// De stand van het eerste `voltage-states`-woord: 1 op de M4, 2 op de
+    /// M6 (aurora `soc_t8152_info.min_pstate`: "ACC uses state 2 as the
+    /// first OPP").
+    pub first: u64,
+    /// Wacht na elk verzoek tot BUSY af is en PS1 de gevraagde stand
+    /// leest, hoogstens zoveel ns; 0 = niet wachten (de M4, Linux t8132).
+    pub verify_ns: u64,
+    /// De boot-tune van m1n1 (`wdt::pstate_tune`, APSC- en PLL-stappen).
+    /// Op de M6 niet: "Do not use the older voltage or PLL initialization
+    /// sequences" (aurora `apple-m6-cpu.rst`); alleen de knop.
+    pub boot_tune: bool,
+    /// Zijn de clusterblokken op deze chip gemeten: dan een knop zonder
+    /// `hopos.pstate`.
+    pub known: bool,
 }
 
 /// De vaste adressen van de ethernet-poort (zie `pcie.rs` voor de herkomst
@@ -85,6 +106,12 @@ pub const CHIP: Chip = Chip {
     },
     uart0: 0x3_ad20_0000,
     measured: true,
+    dvfs: Dvfs {
+        first: 1,
+        verify_ns: 0,
+        boot_tune: true,
+        known: true,
+    },
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,
@@ -125,6 +152,15 @@ pub const CHIP: Chip = Chip {
     },
     uart0: 0x3_3120_0000,
     measured: false,
+    // aurora linux `soc_t8152_info`: state 2 eerst, verify, 2000 µs; de
+    // blokken op 0x2_10e2_0000 en 0x2_11e2_0000 (j873g.dts), wat
+    // `cluster_base` uit de impl-regs ook geeft.
+    dvfs: Dvfs {
+        first: 2,
+        verify_ns: 2_000_000,
+        boot_tune: false,
+        known: true,
+    },
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,

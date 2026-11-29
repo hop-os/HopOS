@@ -467,7 +467,16 @@ impl Board for Apple {
     /// tune is precies wat op ijzer bewezen moet worden (01-10).
     fn start_interrupts(&self) -> Result<&'static Signal, Error> {
         let ps = self.boot_param("hopos.pstate");
-        if !chip::CHIP.measured && ps.is_empty() {
+        if !chip::CHIP.dvfs.boot_tune {
+            // De M6: geen m1n1-tune (aurora: niet de oude PLL-reeksen), de
+            // klokknop van het beleid doet het; hier alleen wat iBoot
+            // achterliet.
+            println!(
+                "cpufreq: {}: no boot tune, the clock policy turns the knob; iBoot left {} HOPOS_APPLE_PSTATE_KNOB",
+                chip::CHIP.soc,
+                clock::boot_states()
+            );
+        } else if !chip::CHIP.measured && ps.is_empty() {
             // Ook "off" leest de clusterblokken; op een chip waar die niet
             // gemeten zijn, raakt de kern ze zonder vraag niet aan.
             println!(

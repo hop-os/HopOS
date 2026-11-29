@@ -534,29 +534,78 @@ mod arch {
     /// weer uit (anders blijft hij pending). De interrupt wordt niet genomen
     /// (DAIF dicht) maar wekt WFI wél: dat belooft de architectuur voor
     /// WFI-wake-up events (board/apple wfiTimer, 02-09).
+    ///
+    /// De WFI zelf gaat door [`hopos_wfi_retained`]: op Apple silicium kan
+    /// een WFI een "deep WFI" met architecturale retentie zijn, en dan
+    /// overleven de systeemregisters, sp en het geheugen, maar NIET de
+    /// algemene registers (de M6 29-11: na de eerste slaap x19..x30 nul, een
+    /// ldxr op adres 0, ESR 0x96000035). m1n1 bewaart daarom x18..x30 rond
+    /// elke wfi (`_deep_wfi_helper`); CYC_OVRD, waarmee het uit kan, is
+    /// sinds de M4 vergrendeld.
     pub(super) fn wfi_until(deadline: u64) -> u64 {
         let (a, b): (u64, u64);
-        // SAFETY: alleen de eigen fysieke timer van deze core en een WFI;
-        // de timer staat na afloop weer uit.
+        // SAFETY: alleen de eigen fysieke timer van deze core.
         unsafe {
             asm!(
                 "mrs {a}, cntpct_el0",
                 "msr cntp_cval_el0, {d}",
                 "msr cntp_ctl_el0, {one}",
                 "isb",
-                "wfi",
-                "msr cntp_ctl_el0, xzr",
-                "isb",
-                "mrs {b}, cntpct_el0",
                 a = out(reg) a,
-                b = out(reg) b,
                 d = in(reg) deadline,
                 one = in(reg) 1u64,
                 options(nostack),
             );
         }
+        // SAFETY: de helper bewaart x17..x30 op de stack, doet één WFI en
+        // zet ze terug; voor de compiler een gewone C-aanroep zonder
+        // argumenten (de caller-saved registers zijn weg, zoals de ABI zegt).
+        unsafe {
+            asm!("bl {w}", w = sym hopos_wfi_retained, clobber_abi("C"));
+        }
+        // SAFETY: de timer van deze core weer uit, en de klok lezen.
+        unsafe {
+            asm!(
+                "msr cntp_ctl_el0, xzr",
+                "isb",
+                "mrs {b}, cntpct_el0",
+                b = out(reg) b,
+                options(nostack),
+            );
+        }
         b.wrapping_sub(a)
     }
+
+    unsafe extern "C" {
+        /// Eén WFI met x17..x30 op de stack eromheen (`global_asm!`
+        /// hieronder; m1n1 `_deep_wfi_helper`).
+        fn hopos_wfi_retained();
+    }
+
+    core::arch::global_asm!(
+        ".pushsection .text.hopos_wfi_retained, \"ax\"",
+        ".balign 4",
+        ".global hopos_wfi_retained",
+        "hopos_wfi_retained:",
+        "    stp x29, x30, [sp, #-16]!",
+        "    stp x27, x28, [sp, #-16]!",
+        "    stp x25, x26, [sp, #-16]!",
+        "    stp x23, x24, [sp, #-16]!",
+        "    stp x21, x22, [sp, #-16]!",
+        "    stp x19, x20, [sp, #-16]!",
+        "    stp x17, x18, [sp, #-16]!",
+        "    dsb sy",
+        "    wfi",
+        "    ldp x17, x18, [sp], #16",
+        "    ldp x19, x20, [sp], #16",
+        "    ldp x21, x22, [sp], #16",
+        "    ldp x23, x24, [sp], #16",
+        "    ldp x25, x26, [sp], #16",
+        "    ldp x27, x28, [sp], #16",
+        "    ldp x29, x30, [sp], #16",
+        "    ret",
+        ".popsection",
+    );
 }
 
 #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]

@@ -148,9 +148,12 @@ impl<'a> Pmgr<'a> {
         if id == 0 || depth > 8 {
             return false;
         }
-        let Some(r) = self.find(id) else { return false };
+        let Some(r) = self.find(id) else {
+            cpu::println!("pmgr: device id {id} is not in the table");
+            return false;
+        };
         let real = !Self::is_virtual(r);
-        if mode == 0 && real && !self.addr(die, r).is_some_and(|a| set_state(a, mode)) {
+        if mode == 0 && real && !self.state(die, r, mode) {
             return false;
         }
         for p in [le16(r, OFF_PARENTS), le16(r, OFF_PARENTS + 2)] {
@@ -158,10 +161,31 @@ impl<'a> Pmgr<'a> {
                 return false;
             }
         }
-        if mode != 0 && real && !self.addr(die, r).is_some_and(|a| set_state(a, mode)) {
+        if mode != 0 && real && !self.state(die, r, mode) {
             return false;
         }
         true
+    }
+
+    /// [`set_state`] op het register van record `r`, met een regel als het
+    /// blok de stand niet meldt (welk device, waar, wat het leest).
+    fn state(&self, die: u64, r: &[u8], mode: u32) -> bool {
+        let Some(a) = self.addr(die, r) else {
+            cpu::println!(
+                "pmgr: {} has no register (group/bank out of range)",
+                core::str::from_utf8(name_of(r)).unwrap_or("?")
+            );
+            return false;
+        };
+        let ok = set_state(a, mode);
+        if !ok {
+            cpu::println!(
+                "pmgr: {} at {a:#x} did not reach state {mode:#x}: reads {:#x}",
+                core::str::from_utf8(name_of(r)).unwrap_or("?"),
+                dev::read32(Pa(a))
+            );
+        }
+        ok
     }
 
     /// Zet het power-domein van node `n` aan (`clock-gates`), met zijn

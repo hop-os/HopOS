@@ -49,6 +49,9 @@ pub struct Chip {
     /// (aurora `t8152-j873g.dts` `smc` reg-names "sram": 0x3_0de0_0000,
     /// 0x12_0000; de SMC legt zijn shared memory op 0x3_0de7_0000, 29-11).
     pub smc_sram: Option<(u64, u64)>,
+    /// De SMC-sleutels van de CPU-die-sensoren (aurora's lijst per
+    /// machine); leeg = geen thermometer.
+    pub die_keys: &'static [&'static str],
 }
 
 /// De p-states van een chip: waar de tabel begint, en of elk verzoek
@@ -116,6 +119,7 @@ pub const CHIP: Chip = Chip {
     },
     pmu: Some(crate::pmu::GEN1),
     smc_sram: None,
+    die_keys: &[],
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,
@@ -166,6 +170,12 @@ pub const CHIP: Chip = Chip {
     },
     pmu: Some(crate::pmu::GEN4),
     smc_sram: Some((0x3_0de0_0000, 0x12_0000)),
+    // aurora `t8152-j873-thermal.dtsi`: Te* de E-cluster, Tp* P en M.
+    die_keys: &[
+        "Te07", "Te08", "Te09", "Te0c", "Te0e", "Te0f", "Te0g", "Te0h", "Te0i", "Tp05", "Tp07",
+        "Tp09", "Tp0A", "Tp0b", "Tp0d", "Tp0E", "Tp0g", "Tp0G", "Tp0I", "Tp0j", "Tp0L", "Tp0m",
+        "Tp0o", "Tp0r", "Tp0t", "Tp0u", "Tp0w", "Tp0x", "Tp0y", "Tp0z",
+    ],
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,

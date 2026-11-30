@@ -40,6 +40,26 @@ fn smc(f: &mut Fake, ep: u8, msg: u64) {
             }
             f.say(ep, r);
         }
+        CMD_WRITE_KEY => {
+            // De waarde staat in het gedeelde geheugen. Zoals de firmware van
+            // de M6: `Ftst` = 1 haalt de fan uit system-modus (3 -> 0).
+            let size = ((msg >> 16) & 0xff) as usize;
+            let mut v = vec![0u8; size];
+            dev::copy_out(&mut v, Pa(f.shmem));
+            if arg == key("Ftst").0
+                && v == [1]
+                && let Some(m) = f.keys.iter_mut().find(|(k, _)| *k == key("F0md").0)
+            {
+                m.1 = vec![0];
+            }
+            match f.keys.iter_mut().find(|(k, _)| *k == arg) {
+                Some(slot) => {
+                    slot.1 = v;
+                    f.say(ep, id << 12);
+                }
+                None => f.say(ep, (id << 12) | 0x84),
+            }
+        }
         CMD_GET_KEY_BY_INDEX => match f.keys.get(arg as usize) {
             Some(&(k, _)) => f.say(ep, (id << 12) | (u64::from(k) << 32)),
             None => f.say(ep, (id << 12) | 0x84),
@@ -215,4 +235,43 @@ fn unconfirmed_command_cannot_reuse_id() {
                 .any(|&(ep, m)| ep == ENDPOINT && m & 0xff == 0x10)
         )
     });
+}
+
+#[test]
+fn fan_fixed_unlocks_system_mode_then_sets_a_target() {
+    // aurora macsmc_hwmon_fan_manual: F0md 3 (system) -> Ftst 1 -> F0md 1,
+    // en het doel in F0Tg tussen F0Mn en F0Mx.
+    let (m, rt) = machine(&[
+        ("F0Mn", flt(1000.0)),
+        ("F0Mx", flt(5000.0)),
+        ("F0md", vec![3]),
+        ("Ftst", vec![0]),
+        ("F0Tg", flt(1000.0)),
+    ]);
+    let mut s = open(&m, rt).unwrap();
+    assert_eq!(s.fan_fixed(40).unwrap(), (1000.0, 5000.0, 2600.0));
+    assert_eq!(s.byte(key("F0md")).unwrap(), 1);
+    assert_eq!(s.byte(key("Ftst")).unwrap(), 1);
+    assert_eq!(s.float(key("F0Tg")).unwrap(), 2600.0);
+    // Boven de 100 % blijft het maximum.
+    assert_eq!(s.fan_fixed(250).unwrap().2, 5000.0);
+}
+
+#[test]
+fn die_sensors_are_the_te_and_tp_keys() {
+    let (m, rt) = machine(&[
+        ("#KEY", be(5)),
+        ("TC0P", flt(80.0)),
+        ("Te07", flt(41.0)),
+        ("Tp0A", flt(55.5)),
+        ("Tp0B", flt(0.0)),
+    ]);
+    let mut s = open(&m, rt).unwrap();
+    let d = s
+        .die_sensors(&["TC0P", "Te07", "Tp0A", "Tp0B", "Tzzz"])
+        .unwrap();
+    // TC0P telt mee als hij in de lijst staat, Tp0B leest nul, Tzzz bestaat
+    // niet.
+    assert_eq!(d.len(), 3);
+    assert_eq!(s.die(&d).unwrap(), Some(80.0));
 }

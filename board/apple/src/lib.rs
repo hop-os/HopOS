@@ -163,44 +163,6 @@ impl Apple {
         Self
     }
 
-    /// De temperatuur van de die in milli-°C via de SMC; `None` = onbekend
-    /// (alleen met `hopos.smc=1`). Elke aanroep praat de SMC wakker en weer
-    /// in slaap (tot seconden, RTKit): niet voor een lus.
-    #[must_use]
-    pub fn smc_temp_milli_c(&self) -> Option<i32> {
-        storage::temp_milli_c(self.boot_param("hopos.smc") == "1")
-    }
-
-    /// De temperatuur in de bootlog: één meting met `hopos.smc=1`, anders
-    /// een regel waarom niet. Niet standaard: onder de Go-kern kwam het
-    /// INITIALIZE-antwoord van de SMC nooit (31-08), en een half opgestarte
-    /// RTKit-coprocessor die niemand meer pollt loopt vol (driver_smc
-    /// `open`). Dat is op ijzer niet uitgesloten, dus blijft het één
-    /// bewuste knop per installatie.
-    fn report_temp(&self) {
-        if self.boot_param("hopos.smc") != "1" {
-            if !chip::CHIP.measured {
-                println!(
-                    "smc: off on {} (not measured on this chip; hopos.smc=1 tries) HOPOS_APPLE_SMC_OFF",
-                    chip::CHIP.soc
-                );
-                return;
-            }
-            println!(
-                "smc: no die temperature (hopos.smc=1 measures once at boot; the SMC answer is unproven on metal, 31-08) HOPOS_APPLE_SMC_OFF"
-            );
-            return;
-        }
-        match self.smc_temp_milli_c() {
-            Some(t) => println!(
-                "smc: die {}.{} C at boot HOPOS_APPLE_TEMP",
-                t / 1000,
-                (t % 1000).abs() / 100
-            ),
-            None => println!("smc: no die temperature from the SMC HOPOS_APPLE_SMC_FAIL"),
-        }
-    }
-
     /// De firmware-bootregels na `discover`.
     fn report(&self, x0: u64, args: Option<fw::xnuboot::Args>) {
         match args {
@@ -291,11 +253,19 @@ impl board::Watchdog for Apple {
     }
 }
 
-/// De thermometer is de SMC; die praat bij elke meting een
-/// RTKit-coprocessor wakker en weer in slaap (tot seconden), dus hij meet
-/// één keer bij de boot (`hopos.smc=1`, in de bootlog) en niet op de tik:
-/// een oude waarde op de heartbeat van Hop zou liegen, dus hier 0 (`-`).
-impl board::Thermal for Apple {}
+/// De thermometer is de SMC (`hopos.smc=1`): een blijvend gesprek dat 15 s
+/// na de start opent (`storage::thermo`), dan elke tik de heetste
+/// die-sensor. Bij het openen zet `hopos.fan=<procent>` de fan vast tussen
+/// zijn minimum en maximum: in automaat houdt de SMC van de M6 hem op zijn
+/// minimum, ook bij 93 C (aurora).
+impl board::Thermal for Apple {
+    fn temp_milli_c(&self) -> i32 {
+        if self.boot_param("hopos.smc") != "1" {
+            return 0;
+        }
+        storage::thermo(self.boot_param("hopos.fan").parse().ok())
+    }
+}
 
 /// De klokknop: de p-state per cluster, zoals Linux hem zet
 /// ([`clock::PstateKnob`]); het beleid van de kern (`hopos.clock`,
@@ -401,8 +371,6 @@ impl Board for Apple {
             ),
         }
         pmu::mark_started();
-        self.report_temp();
-        serror_check("the temperature probe (SMC)");
     }
 
     fn clock(&self) -> executor::Clock {
@@ -623,6 +591,10 @@ impl Board for Apple {
 
     /// Daarnaast de plek 0xF000 (de loader, of het venster van een kern van
     /// vóór `board::cfgwin`), zoals voorheen.
+    fn flip_quiesce(&self) {
+        storage::thermo_quiesce();
+    }
+
     fn flip_carry_config(&self, src: u64, len: u64) -> bool {
         fwinfo::carry_config(src, len)
     }

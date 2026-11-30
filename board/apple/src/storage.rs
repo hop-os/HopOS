@@ -45,7 +45,8 @@ use cpu::println;
 use dev::Pa;
 use driver_nvme::apple::{self as ans, Ans, Config, Coprocessor};
 use driver_rtkit::{Rtkit, ignore, sart::Sart};
-use driver_smc::{Smc, key};
+use driver_smc::{DieSensors, Smc};
+use sync::LocalCell;
 use sync::Signal;
 
 /// De ANS-coprocessor voor `driver_nvme::apple`, op RTKit.
@@ -363,13 +364,69 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
     Ok(Some(disk))
 }
 
-/// De temperatuur van de die, één meting via de SMC (`hopos.smc=1`), en de
-/// SMC daarna weer in slaap. `None` = onbekend; een board zonder
-/// thermometer is een board zonder thermometer.
-pub(crate) fn temp_milli_c(smc: bool) -> Option<i32> {
-    if !smc {
-        return None;
+/// Het gesprek met de SMC voor de thermometer en de fan: dicht tot de
+/// [`THERMO_AFTER`]-ste tik, dan open en blijvend, of uit na een fout.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "één static, nooit verplaatst: een Box zou de heap raken voor niets"
+)]
+enum Thermo {
+    Waiting(u32),
+    Open(Smc, DieSensors),
+    Off,
+}
+
+static THERMO: LocalCell<Thermo> = LocalCell::cell(Thermo::Waiting(0));
+
+/// Zoveel tikken (seconden) na de start opent de thermometer: het
+/// SMC-gesprek kost tot een seconde op de OS-core, en vóór het net (een
+/// flip) laat dat Hop vallen (zijn eerste verbinding moet binnen 3 s terug
+/// zijn, 29-11). Na 15 s staat het net, ook na een flip.
+const THERMO_AFTER: u32 = 15;
+
+/// De temperatuur van de CPU-die in milligraden, elke tik ([`board::Thermal`]):
+/// het heetste van de `Te*`/`Tp*`-sensoren via een blijvend SMC-gesprek. Bij
+/// het openen zet hij de fan op `fan_pct` procent als dat gevraagd is. 0 =
+/// geen meting (nog niet open, uit, of `hopos.smc` niet aan).
+pub(crate) fn thermo(fan_pct: Option<u8>) -> i32 {
+    let mut t = THERMO.borrow_mut();
+    if let Thermo::Waiting(n) = &mut *t {
+        *n += 1;
+        if *n < THERMO_AFTER {
+            return 0;
+        }
+        *t = match open_thermo(fan_pct) {
+            Some((smc, die)) => Thermo::Open(smc, die),
+            None => Thermo::Off,
+        };
     }
+    let Thermo::Open(smc, die) = &mut *t else {
+        return 0;
+    };
+    match smc.die(die) {
+        Ok(Some(c)) => (c * 1000.0) as i32,
+        Ok(None) => 0,
+        Err(e) => {
+            println!("smc: {e}, the thermometer stops HOPOS_APPLE_SMC_FAIL");
+            *t = Thermo::Off;
+            0
+        }
+    }
+}
+
+/// Voor de flip ([`board::Board::flip_quiesce`]): een open SMC-gesprek stil
+/// (AP quiesced, aura `smc_shutdown`), zodat de nieuwe kern hem overneemt.
+/// De fan blijft op zijn stand tot de nieuwe kern hem zet.
+pub(crate) fn thermo_quiesce() {
+    let mut t = THERMO.borrow_mut();
+    if let Thermo::Open(smc, _) = &mut *t {
+        let _ = smc.quiesce();
+        *t = Thermo::Off;
+    }
+}
+
+/// Opent het SMC-gesprek, zoekt de die-sensoren en zet de fan.
+fn open_thermo(fan_pct: Option<u8>) -> Option<(Smc, DieSensors)> {
     let (base, _) = fwinfo::reg("/arm-io/smc", 0)?;
     let (sram, sram_size) = match crate::chip::CHIP.smc_sram {
         Some(s) => s,
@@ -393,20 +450,35 @@ pub(crate) fn temp_milli_c(smc: bool) -> Option<i32> {
     let mut smc = match unsafe { Smc::open(rt, Pa(sram), sram_size) } {
         Ok(s) => s,
         Err(e) => {
-            println!("smc: {e}, no die temperature on this node");
+            println!("smc: {e}, no thermometer on this node HOPOS_APPLE_SMC_FAIL");
             return None;
         }
     };
-    let named = ["TC0P", "Tp09", "Tp0T", "TG0D"]
-        .into_iter()
-        .find_map(|k| smc.float(key(k)).ok());
-    let c = named.or_else(|| smc.hottest().ok().flatten().map(|s| s.celsius));
-    // Een geadopteerde SMC (de M6) regelt fans en stroom door: niet laten
-    // slapen, alleen onze kant stil (aura `smc_shutdown`).
-    let _ = if smc.adopted() {
-        smc.quiesce()
-    } else {
-        smc.sleep()
+    let die = match smc.die_sensors(crate::chip::CHIP.die_keys) {
+        Ok(d) if !d.is_empty() => d,
+        Ok(_) => {
+            println!("smc: no Te*/Tp* die sensors, no thermometer HOPOS_APPLE_SMC_FAIL");
+            return None;
+        }
+        Err(e) => {
+            println!("smc: {e} while looking for die sensors HOPOS_APPLE_SMC_FAIL");
+            return None;
+        }
     };
-    c.map(|c| (c * 1000.0) as i32)
+    let c = smc.die(&die).ok().flatten().unwrap_or(0.0);
+    println!(
+        "smc: thermometer on, {} die sensor(s), hottest {c:.1} C HOPOS_APPLE_TEMP",
+        die.len()
+    );
+    if let Some(pct) = fan_pct {
+        match smc.fan_fixed(pct) {
+            Ok((min, max, want)) => println!(
+                "smc: fan 0 fixed at {want:.0} rpm ({pct} % of {min:.0}..{max:.0}, hopos.fan) HOPOS_APPLE_FAN"
+            ),
+            Err(e) => {
+                println!("smc: fan 0 not set ({e}), the firmware keeps it HOPOS_APPLE_FAN_FAIL")
+            }
+        }
+    }
+    Some((smc, die))
 }

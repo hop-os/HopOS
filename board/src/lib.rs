@@ -629,6 +629,12 @@ pub trait Board: Sync + Watchdog + Thermal + ClockKnob {
         false
     }
 
+    /// Vlak voor de sprong van een flip: coprocessoren met een gesprek van
+    /// deze kern stil zetten, zodat de nieuwe kern ze kan overnemen (de SMC
+    /// van Apple: een tweede INITIALIZE op een open gesprek blijft
+    /// onbeantwoord, 30-11). Synchroon, kort.
+    fn flip_quiesce(&self) {}
+
     /// Eén diagnose van de NIC voor de tik (de RP1-keten van de Pi 5).
     fn nic_diag(&self) {}
 }

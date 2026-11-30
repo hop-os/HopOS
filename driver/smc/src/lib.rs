@@ -42,9 +42,40 @@ pub const ENDPOINT: u8 = 0x20;
 
 // Het protocol (m1n1 `src/smc.c`).
 const CMD_READ_KEY: u8 = 0x10;
+const CMD_WRITE_KEY: u8 = 0x11;
 const CMD_GET_KEY_BY_INDEX: u8 = 0x12;
 const CMD_INITIALIZE: u8 = 0x17;
 const CMD_NOTIFICATION: u8 = 0x18;
+
+/// `F0md`: de firmware houdt de fan in zijn eigen beleid ("system").
+const FAN_SYSTEM: u8 = 3;
+/// `F0md`: handmatig, de fan volgt `F0Tg`.
+const FAN_MANUAL: u8 = 1;
+/// aurora `MACSMC_FAN_MODE_TIMEOUT_MS`.
+const FAN_MODE_TIMEOUT_NS: u64 = 10_000_000_000;
+/// Zoveel die-sensoren onthoudt [`Smc::die_sensors`].
+pub const MAX_DIE: usize = 40;
+
+/// De die-sensoren van een machine ([`Smc::die_sensors`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DieSensors {
+    keys: [Key; MAX_DIE],
+    n: usize,
+}
+
+impl DieSensors {
+    /// Hoeveel er zijn.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    /// Geen enkele.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+}
 
 /// De maat van het gedeelde geheugen (Linux: `SMC_SHMEM_SIZE`).
 pub const SHMEM_SIZE: u64 = 0x4000;
@@ -348,11 +379,16 @@ impl Smc {
 
     /// Stuurt een opdracht en wacht op het antwoord met hetzelfde id.
     fn cmd(&mut self, cmd: u8, key: u32) -> Result<u64> {
+        self.cmd_sized(cmd, 0, key)
+    }
+
+    /// [`cmd`](Self::cmd) met een maat (een schrijfopdracht).
+    fn cmd_sized(&mut self, cmd: u8, size: u8, key: u32) -> Result<u64> {
         if let Some(e) = self.st.failed {
             return Err(e);
         }
         let k = Key(key);
-        let id = match self.send(cmd, 0, key) {
+        let id = match self.send(cmd, size, key) {
             Ok(id) => id,
             Err(e) => return Err(*self.st.failed.insert(e)),
         };
@@ -396,6 +432,116 @@ impl Smc {
             dev::copy_out(dst, shmem);
         }
         Ok(n)
+    }
+
+    /// Schrijft `val` naar sleutel `key` (Linux `apple_smc_write`): de
+    /// waarde in het gedeelde geheugen, dan WRITE_KEY met de maat.
+    pub fn write(&mut self, key: Key, val: &[u8]) -> Result {
+        let size = u8::try_from(val.len()).map_err(|_| Error::Size {
+            key,
+            size: u16::try_from(val.len()).unwrap_or(u16::MAX),
+        })?;
+        let shmem = self.st.shmem.ok_or(Error::NoShmem)?;
+        dev::copy_in(shmem, val);
+        dev::push(shmem, val.len());
+        dev::mb();
+        self.cmd_sized(CMD_WRITE_KEY, size, key.0).map(drop)
+    }
+
+    /// Eén byte lezen (`ui8`).
+    pub fn byte(&mut self, key: Key) -> Result<u8> {
+        let mut b = [0u8; 4];
+        let n = self.read(key, &mut b)?;
+        if n != 1 {
+            return Err(Error::Size {
+                key,
+                size: n as u16,
+            });
+        }
+        Ok(b[0])
+    }
+
+    /// Zet fan 0 op een vaste stand: `pct` procent tussen zijn minimum
+    /// (`F0Mn`) en maximum (`F0Mx`), in handmatige modus. Het recept van
+    /// aurora (`macsmc-hwmon.c` `macsmc_hwmon_fan_manual`): staat de
+    /// firmware in system-modus (`F0md` = 3), dan eerst de unlock `Ftst` = 1
+    /// en wachten tot hij die modus verlaat, dan `F0md` = 1 en het doel in
+    /// `F0Tg`. Geeft (minimum, maximum, doel) in toeren per minuut.
+    ///
+    /// Waarom een vaste stand: in automaat houdt de SMC van de M6 de fan op
+    /// zijn minimum, ook bij 93 C onder volle last (aurora
+    /// `t8152-j873-thermal.dtsi`); voor een server is een hogere vaste stand
+    /// de veilige kant.
+    pub fn fan_fixed(&mut self, pct: u8) -> Result<(f32, f32, f32)> {
+        let (mode, unlock, target) = (key("F0md"), key("Ftst"), key("F0Tg"));
+        let min = self.float(key("F0Mn"))?;
+        let max = self.float(key("F0Mx"))?;
+        if !(min > 0.0 && max >= min) {
+            return Err(Error::Failed {
+                cmd: CMD_READ_KEY,
+                key: key("F0Mx"),
+                code: 0xff,
+            });
+        }
+        let want = min + (max - min) * f32::from(pct.min(100)) / 100.0;
+        if self.byte(mode)? == FAN_SYSTEM {
+            self.write(unlock, &[1])?;
+            let mut start = None;
+            while self.byte(mode)? == FAN_SYSTEM {
+                let t = self.with_rt(|rt, app| rt.poll(app))?;
+                let s = *start.get_or_insert(t);
+                if t.saturating_sub(s) >= FAN_MODE_TIMEOUT_NS {
+                    let _ = self.write(unlock, &[0]);
+                    return Err(Error::Timeout {
+                        cmd: CMD_WRITE_KEY,
+                        key: mode,
+                    });
+                }
+            }
+        }
+        self.write(mode, &[FAN_MANUAL])?;
+        self.write(target, &want.to_le_bytes())?;
+        Ok((min, max, want))
+    }
+
+    /// De CPU-die-sensoren van deze machine uit `names` (`Te*` voor de
+    /// E-cores, `Tp*` voor P en M; de lijst per machine van aurora,
+    /// `t8152-j873-thermal.dtsi`): de eerste [`MAX_DIE`] die als float boven
+    /// nul lezen. Daarna leest [`die`](Self::die) alleen die. Geen ronde over
+    /// de sleutellijst: die gaf op de M6 geen enkele (30-11).
+    pub fn die_sensors(&mut self, names: &[&str]) -> Result<DieSensors> {
+        let mut d = DieSensors {
+            keys: [Key(0); MAX_DIE],
+            n: 0,
+        };
+        for name in names {
+            let k = key(name);
+            match self.float(k) {
+                Ok(c) if c > 0.0 => {
+                    if let Some(slot) = d.keys.get_mut(d.n) {
+                        *slot = k;
+                        d.n += 1;
+                    }
+                }
+                Ok(_) | Err(Error::Failed { .. } | Error::NotFloat { .. } | Error::Size { .. }) => {
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(d)
+    }
+
+    /// De warmste van `d` in graden; een sensor die niet leest telt niet.
+    pub fn die(&mut self, d: &DieSensors) -> Result<Option<f32>> {
+        let mut best: Option<f32> = None;
+        for &k in d.keys.get(..d.n).unwrap_or_default() {
+            match self.float(k) {
+                Ok(c) if c > 0.0 && best.is_none_or(|b| c > b) => best = Some(c),
+                Ok(_) | Err(Error::Failed { .. } | Error::NotFloat { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(best)
     }
 
     /// De sleutel op index `i`: zo is de sleutellijst van dit silicium te

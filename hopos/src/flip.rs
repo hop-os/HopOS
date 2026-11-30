@@ -674,6 +674,8 @@ fn handoff_and_jump(p: Prepared, h: &Handoff) -> JumpError {
     crate::telemetry::clock_full_for_flip();
     // En de watchdog vol: de nieuwe kern krijgt de hele 12 s voor zijn boot.
     crate::watchdog::pet_now();
+    // Coprocessoren met een gesprek van ons stil (de SMC van Apple).
+    BOARD.flip_quiesce();
     // UEFI: de TRNG achter de firmware (`hopos.efirng=1`) is na de koude
     // boot weg, dus krijgt de nieuwe kern vers zaad uit onze DRBG, anders
     // zaait hij uit jitter (board/uefi/src/flip.rs). De Pi's en de Radxa

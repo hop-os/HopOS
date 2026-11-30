@@ -85,13 +85,34 @@ impl fmt::Display for Level {
     }
 }
 
-/// De klok van één board, teruggebracht tot wat het beleid kent: twee
-/// standen. `None` is mislukt: het beleid blijft dan staan waar het stond.
+/// De klok van één board, teruggebracht tot wat het beleid kent: standen
+/// van stil (0) tot vol. Zonder meer zijn het er twee, [`quiet`](Self::quiet)
+/// en [`full`](Self::full); een knop met een [`ladder`](Self::ladder) heeft
+/// treden ([`step`](Self::step)). `None` is mislukt: het beleid blijft dan
+/// staan waar het stond.
 pub trait Knob {
     /// Naar het plafond.
     fn full(&mut self) -> Option<Level>;
     /// Naar de stil-stand.
     fn quiet(&mut self) -> Option<Level>;
+    /// Hoeveel treden, stil eerst en vol laatst.
+    fn steps(&self) -> usize {
+        2
+    }
+    /// Naar trede `i`.
+    fn step(&mut self, i: usize) -> Option<Level> {
+        if i == 0 { self.quiet() } else { self.full() }
+    }
+    /// De klok van trede `i` in MHz, voor het werk ([`Ladder`]); 0 =
+    /// onbekend.
+    fn mhz(&self, _i: usize) -> u32 {
+        0
+    }
+    /// Het ladderbeleid van deze knop; `None` = de twee standen van
+    /// altijd.
+    fn ladder(&self) -> Option<Ladder> {
+        None
+    }
 }
 
 impl<K: Knob + ?Sized> Knob for &mut K {
@@ -101,6 +122,63 @@ impl<K: Knob + ?Sized> Knob for &mut K {
     fn quiet(&mut self) -> Option<Level> {
         (**self).quiet()
     }
+    fn steps(&self) -> usize {
+        (**self).steps()
+    }
+    fn step(&mut self, i: usize) -> Option<Level> {
+        (**self).step(i)
+    }
+    fn mhz(&self, i: usize) -> u32 {
+        (**self).mhz(i)
+    }
+    fn ladder(&self) -> Option<Ladder> {
+        (**self).ladder()
+    }
+}
+
+/// Het ladderbeleid (Derek, 30-11): de basistrede is goed genoeg voor
+/// requests (de eerste request draait toch op de klok van vóór de last);
+/// hoger gaat het alleen bij aanhoudend werk, één trede per keer, en
+/// stil alleen na lange rust. Werk is bezige tijd maal klok (MHz aan
+/// cycli van de drukste core): dat verandert niet als de klok omhoog gaat,
+/// dus de ladder pendelt niet zoals een oordeel op CPU% (Linux' schedutil
+/// rekent net zo frequentie-onafhankelijk).
+///
+/// Gemeten op de M6 (30-11, systeemvermogen uit de SMC): stil 3,0 W in
+/// rust en een rtt naar de kern van 134 µs, de basis 3,5 W en 58 µs, vol
+/// 4,2 W en 46 µs; onder last is de basis het zuinigst (93 Msteps per W,
+/// vol 83).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    /// De basistrede; de treden eronder zijn stil.
+    pub base: usize,
+    /// Omhoog als het werk boven zoveel promille van de klok van de trede
+    /// komt.
+    pub target_permille: u64,
+    /// Het gemiddelde voor omhoog, en de minste tijd tussen twee treden.
+    pub up_ns: u64,
+    /// Het gemiddelde voor omlaag, en de minste tijd op een trede.
+    pub down_ns: u64,
+    /// Naar stil na zoveel tijd zonder één druk venster; `None` = nooit.
+    pub idle_ns: Option<u64>,
+    /// Vanaf zoveel milligraden hooguit de basis.
+    pub hot_milli_c: i32,
+    /// Pas onder zoveel milligraden weer boven de basis.
+    pub cool_milli_c: i32,
+}
+
+impl Ladder {
+    /// De standaard: doel 70%, omhoog op 10 s, omlaag op 60 s, stil na
+    /// 10 minuten, warm vanaf 90 C en weer koel onder 80 C.
+    pub const DEFAULT: Self = Self {
+        base: 1,
+        target_permille: 700,
+        up_ns: 10_000_000_000,
+        down_ns: 60_000_000_000,
+        idle_ns: Some(600_000_000_000),
+        hot_milli_c: 90_000,
+        cool_milli_c: 80_000,
+    };
 }
 
 /// Een console-pin: `clock full|quiet|auto`, zodat één kern beide standen
@@ -143,6 +221,8 @@ pub struct Change {
     pub why: &'static str,
     /// Wat de knop meldde; `None` = de knop weigerde, de stand bleef.
     pub level: Option<Level>,
+    /// De trede, en hoeveel er zijn (twee standen: 0 of 1 van 2).
+    pub rung: (usize, usize),
 }
 
 /// De laatste drukke bron, voor de console: een governor die niet zakt,
@@ -204,6 +284,20 @@ pub struct Governor {
     srcs: Vec<Src>,
     high: bool,
     quiet_since: u64,
+    /// Het ladderbeleid, als de knop er een heeft.
+    ladder: Option<Ladder>,
+    /// De trede van de ladder.
+    rung: usize,
+    /// Wanneer de trede veranderde.
+    changed_at: u64,
+    /// Het werk van de drukste core, gemiddeld over `up_ns` en over
+    /// `down_ns`, in kHz.
+    fast_khz: u64,
+    slow_khz: u64,
+    /// Boven `hot_milli_c` geweest en nog niet onder `cool_milli_c`.
+    hot: bool,
+    /// De temperatuur, door de lus gezet ([`Host::temp_milli_c`]).
+    pub temp_milli_c: i32,
     /// De console-pin.
     pub hold: Hold,
     /// De laatste drukke bron.
@@ -224,6 +318,13 @@ impl Governor {
             srcs: Vec::new(),
             high: false,
             quiet_since: 0,
+            ladder: None,
+            rung: 0,
+            changed_at: 0,
+            fast_khz: 0,
+            slow_khz: 0,
+            hot: false,
+            temp_milli_c: 0,
             hold: Hold::Auto,
             busy: None,
         }
@@ -240,14 +341,29 @@ impl Governor {
     /// niet op vol, en de hele P1-acceptatie draaide per ongeluk op 800 MHz.
     /// Boot-werk verdient de volle klok; daarna regeert het beleid.
     pub fn boot(&mut self, now: u64, knob: &mut impl Knob) -> Change {
-        let level = knob.full();
+        self.adopt_ladder(knob);
+        let top = knob.steps().saturating_sub(1);
+        let level = knob.step(top);
         self.high = level.is_some();
         self.quiet_since = now;
+        self.changed_at = now;
+        if level.is_some() {
+            self.rung = top;
+        }
         Change {
             full: true,
             why: "boot",
             level,
+            rung: (top, knob.steps()),
         }
+    }
+
+    /// Neemt het ladderbeleid van de knop over, als hij meer dan twee
+    /// treden heeft.
+    fn adopt_ladder(&mut self, knob: &impl Knob) {
+        self.ladder = knob
+            .ladder()
+            .filter(|l| knob.steps() > 2 && l.base < knob.steps());
     }
 
     /// Eén sample: `expect` is het verwachte idle-tempo per core per sample
@@ -260,7 +376,10 @@ impl Governor {
         samples: &[Sample],
         knob: &mut impl Knob,
     ) -> Option<Change> {
-        let busy = self.measure(now, expect, samples);
+        let (busy, util) = self.measure(now, expect, samples);
+        if let Some(l) = self.ladder {
+            return self.climb(now, busy, util, l, knob);
+        }
         match self.hold {
             Hold::Auto => {}
             h => {
@@ -287,13 +406,113 @@ impl Governor {
         if level.is_some() {
             self.high = full;
         }
-        Change { full, why, level }
+        Change {
+            full,
+            why,
+            level,
+            rung: (usize::from(self.high), 2),
+        }
+    }
+
+    /// Eén sample van de ladder: `util` is de bezige promille van de
+    /// drukste core over het venster.
+    fn climb(
+        &mut self,
+        now: u64,
+        busy: bool,
+        util: u64,
+        l: Ladder,
+        knob: &mut impl Knob,
+    ) -> Option<Change> {
+        let n = knob.steps();
+        let top = n.saturating_sub(1);
+        // Het werk in kHz: bezig maal de klok waarop het gebeurde.
+        let work = util.saturating_mul(u64::from(knob.mhz(self.rung)));
+        self.fast_khz = ewma(self.fast_khz, work, l.up_ns);
+        self.slow_khz = ewma(self.slow_khz, work, l.down_ns);
+        if busy {
+            self.quiet_since = now;
+        }
+        if self.temp_milli_c >= l.hot_milli_c {
+            self.hot = true;
+        } else if self.temp_milli_c < l.cool_milli_c {
+            self.hot = false;
+        }
+        let want = match self.hold {
+            Hold::Full => Some((top, "held")),
+            Hold::Quiet => Some((0, "held")),
+            Hold::Auto => self.next(now, busy, l, top, knob),
+        };
+        let (to, why) = want?;
+        if to == self.rung {
+            return None;
+        }
+        let level = knob.step(to);
+        if level.is_some() {
+            self.rung = to;
+            self.high = to == top;
+            self.changed_at = now;
+        }
+        Some(Change {
+            full: to == top,
+            why,
+            level,
+            rung: (to, n),
+        })
+    }
+
+    /// Waar de ladder heen wil, en waarom.
+    fn next(
+        &self,
+        now: u64,
+        busy: bool,
+        l: Ladder,
+        top: usize,
+        knob: &impl Knob,
+    ) -> Option<(usize, &'static str)> {
+        let r = self.rung;
+        let since = now.saturating_sub(self.changed_at);
+        let ceiling = if self.hot { l.base } else { top };
+        let at = |i: usize| u64::from(knob.mhz(i));
+        if r > ceiling {
+            return Some((ceiling, "hot"));
+        }
+        // Werk onder de basis: meteen naar de basis.
+        if busy && r < l.base {
+            return Some((l.base, "busy"));
+        }
+        // Omhoog: het werk van de laatste `up_ns` past niet meer onder het
+        // doel van deze trede.
+        if r < ceiling
+            && since >= l.up_ns
+            && self.fast_khz > l.target_permille.saturating_mul(at(r))
+        {
+            return Some((r + 1, "load"));
+        }
+        // Omlaag: het werk van de laatste `down_ns` past ruim (80% van het
+        // doel) op de trede eronder.
+        if r > l.base
+            && since >= l.down_ns
+            && self.slow_khz.saturating_mul(10) < l.target_permille.saturating_mul(at(r - 1)) * 8
+        {
+            return Some((r - 1, "light"));
+        }
+        // Stil: zo lang geen enkel druk venster.
+        if r == l.base
+            && l.base > 0
+            && l.idle_ns
+                .is_some_and(|i| now.saturating_sub(self.quiet_since) >= i)
+        {
+            return Some((0, "idle"));
+        }
+        None
     }
 
     /// Leest de bronnen in de vensters; `true` als er één druk is. De
     /// drukste (minste idle) wordt [`Governor::busy`].
-    fn measure(&mut self, now: u64, expect: u64, samples: &[Sample]) -> bool {
+    fn measure(&mut self, now: u64, expect: u64, samples: &[Sample]) -> (bool, u64) {
         let mut worst: Option<Busy> = None;
+        let mut util = 0u64;
         // Een langer sample dan ooit: plaats voor de nieuwe bronnen. Lukt
         // dat niet, dan tellen zij dit sample niet mee.
         if let Some(more) = samples.len().checked_sub(self.srcs.len())
@@ -329,6 +548,9 @@ impl Governor {
                 let (sd, sw) = h.add(d, want);
                 let short = sw.saturating_sub(sd);
                 let one = sw / s.cores; // het venster van één core
+                // De drukste core van de bron: wat hij aan idle mist,
+                // gemeten tegen één core, hoogstens 100%.
+                util = util.max((short.saturating_mul(1000) / one.max(1)).min(1000));
                 let num = if i == 0 { KERN_SHORT_NUM } else { SHORT_NUM };
                 if short.saturating_mul(SHORT_DEN) > one.saturating_mul(num) {
                     let idle_permille = sd.saturating_mul(1000) / sw.max(1);
@@ -348,7 +570,7 @@ impl Governor {
         if worst.is_some() {
             self.busy = worst;
         }
-        worst.is_some()
+        (worst.is_some(), util)
     }
 }
 
@@ -403,6 +625,9 @@ pub async fn run_after_boot(
     g.hold = hold;
     g.high = level.is_some();
     g.quiet_since = host.now();
+    g.changed_at = g.quiet_since;
+    g.adopt_ladder(&knob);
+    g.rung = knob.steps().saturating_sub(1);
     run_governor(g, knob, host, level).await;
 }
 
@@ -421,6 +646,7 @@ async fn run_governor(
         let now = host.now();
         samples.clear();
         host.sample(&mut samples);
+        g.temp_milli_c = host.temp_milli_c();
         if let Some(c) = g.step(now, host.expect(), &samples, &mut knob) {
             report_change(host, &c, g.busy);
             if c.level.is_some() {
@@ -439,7 +665,7 @@ async fn run_governor(
                     },
                     |l| l
                 ),
-                if g.is_full() { "full" } else { "quiet" },
+                Rung(g.rung, knob.steps(), g.is_full()),
                 t / 1000,
                 (t % 1000).abs() / 100,
                 BusyText { last: g.busy, now },
@@ -455,7 +681,7 @@ fn report_change(host: &impl Host, c: &Change, busy: Option<Busy>) {
     match c.level {
         Some(l) => host.log(format_args!(
             "dvfs: -> {l} ({}, {}{}{}) HOPOS_CLOCK_EDGE",
-            if c.full { "full" } else { "quiet" },
+            Rung(c.rung.0, c.rung.1, c.full),
             c.why,
             if by.is_some() { ": " } else { "" },
             Who(by)
@@ -465,6 +691,27 @@ fn report_change(host: &impl Host, c: &Change, busy: Option<Busy>) {
             if c.full { "full" } else { "quiet" },
             c.why
         )),
+    }
+}
+
+/// Een gemiddelde over `tau_ns`, één [`SAMPLE_NS`] verder.
+fn ewma(avg: u64, x: u64, tau_ns: u64) -> u64 {
+    let tau = u128::from(tau_ns.max(SAMPLE_NS));
+    let s = u128::from(SAMPLE_NS);
+    let v = (u128::from(avg) * (tau - s) + u128::from(x) * s) / tau;
+    u64::try_from(v).unwrap_or(u64::MAX)
+}
+
+/// De stand als tekst: `full`/`quiet` met twee standen, `step 2/4` op een
+/// ladder.
+struct Rung(usize, usize, bool);
+
+impl fmt::Display for Rung {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Rung(_, 2, full) => f.write_str(if *full { "full" } else { "quiet" }),
+            Rung(r, n, _) => write!(f, "step {}/{}", r + 1, n),
+        }
     }
 }
 

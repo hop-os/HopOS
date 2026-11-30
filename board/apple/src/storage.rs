@@ -372,7 +372,7 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
 )]
 enum Thermo {
     Waiting(u32),
-    Open(Smc, DieSensors, u32),
+    Open(Smc, DieSensors, u32, FanNow),
     Off,
 }
 
@@ -398,11 +398,11 @@ pub(crate) fn thermo(fan: Fan) -> i32 {
             return 0;
         }
         *t = match open_thermo(fan) {
-            Some((smc, die)) => Thermo::Open(smc, die, 0),
+            Some((smc, die)) => Thermo::Open(smc, die, 0, FanNow::new(fan)),
             None => Thermo::Off,
         };
     }
-    let Thermo::Open(smc, die, n) = &mut *t else {
+    let Thermo::Open(smc, die, n, f) = &mut *t else {
         return 0;
     };
     *n = n.wrapping_add(1);
@@ -414,9 +414,14 @@ pub(crate) fn thermo(fan: Fan) -> i32 {
             if *n % POWER_EVERY == 0
                 && let Ok(w) = smc.float(driver_smc::key("PSTR"))
             {
-                println!("smc: system {w:.1} W, die {c:.1} C HOPOS_APPLE_POWER");
+                println!(
+                    "smc: system {w:.1} W, die {c:.1} C, fan {}% HOPOS_APPLE_POWER",
+                    f.pct.map_or(-1, i32::from)
+                );
             }
-            (c * 1000.0) as i32
+            let mc = (c * 1000.0) as i32;
+            f.tick(smc, mc);
+            mc
         }
         Ok(None) => 0,
         Err(e) => {
@@ -432,9 +437,115 @@ pub(crate) fn thermo(fan: Fan) -> i32 {
 /// De fan blijft op zijn stand tot de nieuwe kern hem zet.
 pub(crate) fn thermo_quiesce() {
     let mut t = THERMO.borrow_mut();
-    if let Thermo::Open(smc, _, _) = &mut *t {
+    if let Thermo::Open(smc, _, _, _) = &mut *t {
         let _ = smc.quiesce();
         *t = Thermo::Off;
+    }
+}
+
+/// De fan op temperatuur: het gemiddelde van de die over ~10 s, een stand
+/// pas schrijven bij 5% verschil, en hoogstens 2% per tik verschuiven
+/// (geen fan die gaat zoeken).
+pub(crate) struct FanNow {
+    target: Option<i32>,
+    avg_mc: i32,
+    /// Wat er nu geschreven staat.
+    pct: Option<u8>,
+    /// Onderweg naar een nieuwe stand (dan telt de drempel van 5% niet).
+    moving: bool,
+}
+
+impl FanNow {
+    fn new(fan: Fan) -> Self {
+        Self {
+            target: match fan {
+                Fan::Target(t) => Some(t),
+                _ => None,
+            },
+            avg_mc: 0,
+            pct: match fan {
+                Fan::Fixed(p) => Some(p),
+                _ => None,
+            },
+            moving: false,
+        }
+    }
+
+    /// De volgende stand bij `mc` milligraden, of `None` als hij blijft.
+    fn next(&mut self, mc: i32) -> Option<u8> {
+        let t = self.target?;
+        self.avg_mc = if self.avg_mc == 0 {
+            mc
+        } else {
+            (self.avg_mc * 9 + mc) / 10
+        };
+        let want = Fan::curve(t, self.avg_mc);
+        let Some(now) = self.pct else {
+            return Some(want);
+        };
+        let diff = want.abs_diff(now);
+        if diff == 0 || (!self.moving && diff < 5) {
+            self.moving = false;
+            return None;
+        }
+        let to = if want > now {
+            now + diff.min(2)
+        } else {
+            now - diff.min(2)
+        };
+        self.moving = to != want;
+        Some(to)
+    }
+
+    fn tick(&mut self, smc: &mut Smc, mc: i32) {
+        let Some(to) = self.next(mc) else { return };
+        match smc.fan_fixed(crate::chip::CHIP.fan_mode, to) {
+            Ok(_) => self.pct = Some(to),
+            Err(e) => {
+                println!("smc: fan 0 not set ({e}), the target stops HOPOS_APPLE_FAN_FAIL");
+                self.target = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fan_tests {
+    use super::*;
+
+    #[test]
+    fn the_curve_from_one_target() {
+        // Target 60: tot 50 het minimum, 100% bij 75, daartussen lineair.
+        assert_eq!(Fan::curve(60, 45_000), 0);
+        assert_eq!(Fan::curve(60, 50_000), 0);
+        assert_eq!(Fan::curve(60, 60_000), 40);
+        assert_eq!(Fan::curve(60, 75_000), 100);
+        // Een hoge target eindigt toch bij 85 C.
+        assert_eq!(Fan::curve(80, 85_000), 100);
+        assert_eq!(Fan::parse("", "60"), Fan::Target(60));
+        assert_eq!(Fan::parse("40", ""), Fan::Fixed(40));
+        assert_eq!(Fan::parse("auto", ""), Fan::Auto);
+    }
+
+    #[test]
+    fn the_fan_moves_in_small_steps_and_not_for_small_changes() {
+        let mut f = FanNow::new(Fan::Target(60));
+        // Eerst meteen de stand van de curve.
+        assert_eq!(f.next(40_000), Some(0));
+        f.pct = Some(0);
+        // Een paar graden erbij: onder de 5% blijft hij staan.
+        assert_eq!(f.next(51_000), None);
+        // Flink warmer: 2% per tik tot hij er is.
+        let mut steps = Vec::new();
+        for _ in 0..200 {
+            if let Some(p) = f.next(70_000) {
+                steps.push(p);
+                f.pct = Some(p);
+            }
+        }
+        assert!(steps.windows(2).all(|w| w[1] - w[0] <= 2));
+        // Bij 70 C op target 60 hoort 80%; binnen het dode gebied van 5%.
+        assert!(f.pct.is_some_and(|p| p.abs_diff(80) < 5), "{:?}", f.pct);
     }
 }
 
@@ -447,14 +558,31 @@ pub(crate) enum Fan {
     Auto,
     /// Vast op zoveel procent tussen minimum en maximum.
     Fixed(u8),
+    /// Op temperatuur (`hopos.fan.target`, °C): het minimum tot target - 10,
+    /// lineair naar 100% bij min(target + 15, 85).
+    Target(i32),
 }
 
 impl Fan {
-    pub(crate) fn parse(v: &str) -> Self {
-        match v {
-            "auto" => Self::Auto,
+    pub(crate) fn parse(v: &str, target: &str) -> Self {
+        match (v, target.parse()) {
+            ("auto", _) => Self::Auto,
+            (_, Ok(t)) => Self::Target(t),
             _ => v.parse().map_or(Self::Leave, Self::Fixed),
         }
+    }
+
+    /// De fanstand (procent) bij `milli_c` voor een target van `t` °C.
+    pub(crate) fn curve(t: i32, milli_c: i32) -> u8 {
+        let lo = (t - 10) * 1000;
+        let hi = (t + 15).min(85) * 1000;
+        if milli_c <= lo || hi <= lo {
+            return 0;
+        }
+        if milli_c >= hi {
+            return 100;
+        }
+        u8::try_from((milli_c - lo) * 100 / (hi - lo)).unwrap_or(100)
     }
 }
 

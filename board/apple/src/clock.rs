@@ -25,7 +25,7 @@ use crate::fwinfo;
 use crate::wdt::{cluster_base, ps_mhz};
 use core::fmt;
 use dev::Pa;
-use driver_dvfs::{Knob, Level};
+use driver_dvfs::{Knob, Ladder, Level};
 
 /// Zoveel p-states per cluster houden we bij (PS1 is vijf bits).
 pub const MAX_STATES: usize = 32;
@@ -177,12 +177,113 @@ pub fn plan_from(mhz: [&[u32]; 2], cap_mhz: Option<u32>, first: u64) -> Result<P
     Ok(p)
 }
 
+/// Zoveel treden hoogstens: stil plus `hopos.steps`.
+pub const MAX_RUNGS: usize = 8;
+
+/// De treden van de ladder: per trede per cluster (E, P) de p-state en zijn
+/// MHz; trede 0 is stil (de laagste stand).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Rungs {
+    /// De treden.
+    pub at: [[(u64, u32); 2]; MAX_RUNGS],
+    /// Hoeveel er zijn.
+    pub n: usize,
+}
+
+/// De top van een cluster (index in de tabel): de hoogste stand waar 1%
+/// meer klok hooguit 2% meer vermogen kost. Dynamisch vermogen is f maal
+/// V kwadraat, dus de elasticiteit van een stap is 1 + 2 (dV/V) / (df/f).
+/// Op de M6 (ADT, 30-11): P 3696 MHz (885 mV; de stap naar 3924 kost 2,1%
+/// per procent), E zijn hoogste stand 2940 (de hele E-tabel ligt eronder).
+/// Zonder spanningen (een tabel met nullen) de hoogste stand.
+#[must_use]
+pub fn knee(mhz: &[u32], mv: &[u32]) -> usize {
+    let n = mhz.len().min(mv.len());
+    for i in 1..n {
+        let (Some(&f0), Some(&f1), Some(&v0), Some(&v1)) =
+            (mhz.get(i - 1), mhz.get(i), mv.get(i - 1), mv.get(i))
+        else {
+            break;
+        };
+        if f0 == 0 || v0 == 0 || f1 <= f0 {
+            continue;
+        }
+        // 1000 * (1 + 2 dV/V / (df/f)) > 2000, in gehele getallen.
+        let df = u64::from(f1 - f0) * 1000 / u64::from(f0);
+        let dv = u64::from(v1.saturating_sub(v0)) * 1000 / u64::from(v0);
+        if df > 0 && 1000 + 2000 * dv / df > 2000 {
+            return i - 1;
+        }
+    }
+    n.saturating_sub(1)
+}
+
+/// De treden: trede 0 de laagste stand van elke cluster, dan per procent uit
+/// `pcts` de stand die het dichtst bij zoveel procent van de top van de
+/// cluster ligt. De top is de knik ([`knee`]), of `top_mhz` als die lager
+/// ligt (`hopos.mhz`, `hopos.steps.top`). Twee gelijke treden na elkaar
+/// worden één.
+#[must_use]
+pub fn rungs(
+    mhz: [&[u32]; 2],
+    mv: [&[u32]; 2],
+    first: u64,
+    top_mhz: Option<u32>,
+    pcts: &[u32],
+) -> Rungs {
+    let mut r = Rungs {
+        at: [[(0, 0); 2]; MAX_RUNGS],
+        n: 0,
+    };
+    let mut tops = [0usize; 2];
+    for (c, t) in tops.iter_mut().enumerate() {
+        let (m, v) = (mhz[c], mv[c]);
+        let mut k = knee(m, v);
+        if let Some(cap) = top_mhz {
+            while k > 0 && m.get(k).is_some_and(|&f| f > cap) {
+                k -= 1;
+            }
+        }
+        *t = k;
+    }
+    let ps = |i: usize| i as u64 + first;
+    let mut push = |rung: [(u64, u32); 2]| {
+        if r.n > 0 && r.at.get(r.n - 1) == Some(&rung) {
+            return;
+        }
+        if let Some(slot) = r.at.get_mut(r.n) {
+            *slot = rung;
+            r.n += 1;
+        }
+    };
+    push([
+        (ps(0), mhz[0].first().copied().unwrap_or(0)),
+        (ps(0), mhz[1].first().copied().unwrap_or(0)),
+    ]);
+    for &pct in pcts {
+        let mut rung = [(0, 0); 2];
+        for (c, slot) in rung.iter_mut().enumerate() {
+            let m = mhz[c];
+            let top = m.get(tops[c]).copied().unwrap_or(0);
+            let want = u64::from(top) * u64::from(pct.min(100)) / 100;
+            let i = (0..=tops[c])
+                .min_by_key(|&i| m.get(i).map_or(u64::MAX, |&f| u64::from(f).abs_diff(want)))
+                .unwrap_or(0);
+            *slot = (ps(i), m.get(i).copied().unwrap_or(0));
+        }
+        push(rung);
+    }
+    r
+}
+
 /// De knop: de standen en het DVFM-blok per cluster.
 pub struct PstateKnob {
     plan: Plan,
     base: [Pa; 2],
     /// `chip::Dvfs::verify_ns`.
     verify_ns: u64,
+    /// De treden en het ladderbeleid; `None` = de twee standen van `plan`.
+    ladder: Option<(Rungs, Ladder)>,
 }
 
 impl PstateKnob {
@@ -238,28 +339,120 @@ impl fmt::Display for PstateKnob {
                 full.0, full.1, quiet.0, quiet.1
             )?;
         }
+        if let Some((r, l)) = self.ladder {
+            f.write_str(", ladder P/E MHz")?;
+            for (i, rung) in r.at.iter().take(r.n).enumerate() {
+                write!(f, " {}:{}/{}", i + 1, rung[1].1, rung[0].1)?;
+            }
+            write!(
+                f,
+                ", target {}%, up {} s, down {} s, idle {}",
+                l.target_permille / 10,
+                l.up_ns / 1_000_000_000,
+                l.down_ns / 1_000_000_000,
+                l.idle_ns.map_or(0, |i| i / 1_000_000_000)
+            )?;
+        }
         Ok(())
     }
 }
 
 impl Knob for PstateKnob {
     fn full(&mut self) -> Option<Level> {
-        self.set(self.plan.full)
+        match self.ladder {
+            Some((r, _)) => self.step(r.n.saturating_sub(1)),
+            None => self.set(self.plan.full),
+        }
     }
     fn quiet(&mut self) -> Option<Level> {
-        self.set(self.plan.quiet)
+        match self.ladder {
+            Some(_) => self.step(0),
+            None => self.set(self.plan.quiet),
+        }
+    }
+    fn steps(&self) -> usize {
+        self.ladder.map_or(2, |(r, _)| r.n)
+    }
+    fn step(&mut self, i: usize) -> Option<Level> {
+        let Some((r, _)) = self.ladder else {
+            return if i == 0 { self.quiet() } else { self.full() };
+        };
+        let to = *r.at.get(i)?;
+        self.set(to)
+    }
+    fn mhz(&self, i: usize) -> u32 {
+        self.ladder
+            .and_then(|(r, _)| r.at.get(i).map(|c| c[1].1))
+            .unwrap_or(0)
+    }
+    fn ladder(&self) -> Option<Ladder> {
+        self.ladder.map(|(_, l)| l)
     }
 }
 
-/// De MHz per p-state van een `voltage-states`-tabel (8 bytes per state,
-/// het eerste woord de raw, `wdt::ps_mhz`).
-fn table(raw: &[u8], out: &mut [u32; MAX_STATES]) -> usize {
+/// De MHz en mV per p-state van een `voltage-states`-tabel (8 bytes per
+/// state: de raw, `wdt::ps_mhz`, en de spanning in mV).
+fn table(raw: &[u8], out: &mut [u32; MAX_STATES], mv: &mut [u32; MAX_STATES]) -> usize {
     let mut n = 0;
-    for (o, w) in out.iter_mut().zip(raw.chunks_exact(8)) {
+    for ((o, v), w) in out.iter_mut().zip(mv.iter_mut()).zip(raw.chunks_exact(8)) {
         *o = ps_mhz(u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+        *v = u32::from_le_bytes([w[4], w[5], w[6], w[7]]);
         n += 1;
     }
     n
+}
+
+/// De ladder uit de config: `hopos.steps` (procent van de top, standaard
+/// 67,85,100; `off` = twee standen), `hopos.steps.top` (`knee`, `max` of
+/// MHz), `hopos.steps.target` (70), `hopos.steps.up` (10 s),
+/// `hopos.steps.down` (60 s), `hopos.steps.idle` (600 s, `off`).
+pub(crate) struct Config<'a> {
+    pub(crate) param: &'a dyn Fn(&'static str) -> &'static str,
+}
+
+impl Config<'_> {
+    fn pcts(&self, out: &mut [u32; MAX_RUNGS]) -> Option<usize> {
+        let v = (self.param)("hopos.steps");
+        if v == "off" {
+            return None;
+        }
+        let v = if v.is_empty() { "67,85,100" } else { v };
+        let mut n = 0;
+        for (o, p) in out
+            .iter_mut()
+            .zip(v.split(',').filter_map(|p| p.trim().parse().ok()))
+        {
+            *o = p;
+            n += 1;
+        }
+        (n > 0).then_some(n)
+    }
+
+    fn top(&self, cap_mhz: Option<u32>, max: u32) -> Option<u32> {
+        let t = match (self.param)("hopos.steps.top") {
+            "max" => Some(max),
+            v => v.parse().ok(),
+        };
+        match (t, cap_mhz) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn ladder(&self) -> Ladder {
+        let num = |k: &'static str, d: u64| (self.param)(k).parse().unwrap_or(d);
+        let d = Ladder::DEFAULT;
+        Ladder {
+            target_permille: num("hopos.steps.target", 70) * 10,
+            up_ns: num("hopos.steps.up", 10) * 1_000_000_000,
+            down_ns: num("hopos.steps.down", 60) * 1_000_000_000,
+            idle_ns: match (self.param)("hopos.steps.idle") {
+                "off" => None,
+                v => Some(v.parse().unwrap_or(600) * 1_000_000_000),
+            },
+            ..d
+        }
+    }
 }
 
 /// De p-state die elke cluster nu vraagt (PS1 van het commando-register),
@@ -297,7 +490,11 @@ impl fmt::Display for BootStates {
 /// De knop van deze boot: de tabellen en de clusterblokken uit de ADT.
 /// `asked` is of `hopos.pstate` gezet is (op een niet gemeten chip de
 /// enige weg naar een knop).
-pub(crate) fn knob(cap_mhz: Option<u32>, asked: bool) -> Result<PstateKnob, Error> {
+pub(crate) fn knob(
+    cap_mhz: Option<u32>,
+    asked: bool,
+    cfg: &Config<'_>,
+) -> Result<PstateKnob, Error> {
     let chip = &crate::chip::CHIP;
     if !chip.dvfs.known && !asked {
         return Err(Error::NotMeasured { soc: chip.soc });
@@ -307,15 +504,20 @@ pub(crate) fn knob(cap_mhz: Option<u32>, asked: bool) -> Result<PstateKnob, Erro
         .path(fwinfo::pmgr_path())
         .ok_or(Error::NoTable { cluster: 0 })?;
     let mut mhz = [[0u32; MAX_STATES]; 2];
+    let mut mv = [[0u32; MAX_STATES]; 2];
     let mut n = [0usize; 2];
     let mut base = [Pa(0); 2];
     for c in 0..2 {
-        let (Some(m), Some(len), Some(b), Some(name)) =
-            (mhz.get_mut(c), n.get_mut(c), base.get_mut(c), TABLES.get(c))
-        else {
+        let (Some(m), Some(v), Some(len), Some(b), Some(name)) = (
+            mhz.get_mut(c),
+            mv.get_mut(c),
+            n.get_mut(c),
+            base.get_mut(c),
+            TABLES.get(c),
+        ) else {
             continue;
         };
-        *len = table(t.prop(pm, name).unwrap_or_default(), m);
+        *len = table(t.prop(pm, name).unwrap_or_default(), m, v);
         let imp = (0..fwinfo::cpus())
             .find(|&i| fwinfo::is_p_core(i) == (c == 1))
             .and_then(fwinfo::cpu_impl)
@@ -331,10 +533,31 @@ pub(crate) fn knob(cap_mhz: Option<u32>, asked: bool) -> Result<PstateKnob, Erro
         cap_mhz,
         chip.dvfs.first,
     )?;
+    let m = [
+        mhz[0].get(..n[0]).unwrap_or_default(),
+        mhz[1].get(..n[1]).unwrap_or_default(),
+    ];
+    let v = [
+        mv[0].get(..n[0]).unwrap_or_default(),
+        mv[1].get(..n[1]).unwrap_or_default(),
+    ];
+    let mut pcts = [0u32; MAX_RUNGS];
+    let ladder = cfg.pcts(&mut pcts).map(|k| {
+        let max = m[1].iter().copied().max().unwrap_or(0);
+        let r = rungs(
+            m,
+            v,
+            chip.dvfs.first,
+            cfg.top(cap_mhz, max),
+            pcts.get(..k).unwrap_or_default(),
+        );
+        (r, cfg.ladder())
+    });
     Ok(PstateKnob {
         plan,
         base,
         verify_ns: chip.dvfs.verify_ns,
+        ladder: ladder.filter(|(r, _)| r.n > 2),
     })
 }
 
@@ -411,8 +634,43 @@ mod tests {
     fn a_raw_table_becomes_mhz() {
         // 22676 is 2890 MHz (wdt::ps_mhz), het tweede woord is de spanning.
         let raw = [0x94, 0x58, 0, 0, 0xaa, 0xbb, 0, 0];
-        let mut out = [0; MAX_STATES];
-        assert_eq!(table(&raw, &mut out), 1);
-        assert_eq!(out[0], 2890);
+        let (mut out, mut mv) = ([0; MAX_STATES], [0; MAX_STATES]);
+        assert_eq!(table(&raw, &mut out, &mut mv), 1);
+        assert_eq!((out[0], mv[0]), (2890, 0xbbaa));
+    }
+
+    /// De M6 (ADT 29-11): MHz en mV per stand, E en P.
+    const M6_E: [u32; 7] = [972, 1152, 1584, 1980, 2304, 2640, 2940];
+    const M6_EV: [u32; 7] = [615, 640, 665, 695, 740, 785, 805];
+    const M6_P: [u32; 20] = [
+        1440, 1728, 2040, 2340, 2640, 2940, 3216, 3468, 3696, 3924, 4092, 4272, 4416, 4476, 4512,
+        4536, 4584, 4644, 4692, 4788,
+    ];
+    const M6_PV: [u32; 20] = [
+        730, 755, 780, 790, 810, 830, 845, 860, 885, 915, 945, 985, 1040, 1040, 1040, 1040, 1040,
+        1040, 1080, 1080,
+    ];
+
+    #[test]
+    fn the_knee_of_the_m6() {
+        // P: 3696 -> 3924 kost 2,1% vermogen per procent klok; E heeft geen
+        // knik.
+        assert_eq!(M6_P[knee(&M6_P, &M6_PV)], 3696);
+        assert_eq!(M6_E[knee(&M6_E, &M6_EV)], 2940);
+        // Zonder spanningen de hoogste stand.
+        assert_eq!(knee(&M6_P, &[0; 20]), 19);
+    }
+
+    #[test]
+    fn the_default_ladder_of_the_m6() {
+        let r = rungs([&M6_E, &M6_P], [&M6_EV, &M6_PV], 2, None, &[67, 85, 100]);
+        let mhz: Vec<[u32; 2]> = r.at[..r.n].iter().map(|x| [x[0].1, x[1].1]).collect();
+        // Stil, dan 67, 85 en 100% van de top (E 2940, P 3696).
+        assert_eq!(mhz, [[972, 1440], [1980, 2340], [2640, 3216], [2940, 3696]]);
+        // De p-states beginnen op de M6 bij 2.
+        assert_eq!(r.at[0], [(2, 972), (2, 1440)]);
+        // Met hopos.mhz=3468 ligt de top lager.
+        let c = rungs([&M6_E, &M6_P], [&M6_EV, &M6_PV], 2, Some(3468), &[100]);
+        assert_eq!(c.at[1][1].1, 3468);
     }
 }

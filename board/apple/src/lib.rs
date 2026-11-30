@@ -263,7 +263,10 @@ impl board::Thermal for Apple {
         if self.boot_param("hopos.smc") != "1" {
             return 0;
         }
-        storage::thermo(storage::Fan::parse(self.boot_param("hopos.fan")))
+        storage::thermo(storage::Fan::parse(
+            self.boot_param("hopos.fan"),
+            self.boot_param("hopos.fan.target"),
+        ))
     }
 }
 
@@ -278,9 +281,11 @@ impl board::ClockKnob for Apple {
     const HAS_KNOB: bool = true;
 
     fn clock_knob(&self, mhz: Option<u32>) -> Option<Result<clock::PstateKnob, clock::Error>> {
+        let param = |k: &'static str| self.boot_param(k);
         Some(clock::knob(
             mhz,
             !self.boot_param("hopos.pstate").is_empty(),
+            &clock::Config { param: &param },
         ))
     }
 }

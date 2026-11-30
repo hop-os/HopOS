@@ -436,3 +436,159 @@ fn the_config_pins_the_clock() {
     assert_eq!(hold_of("firmware"), (None, true));
     assert_eq!(hold_of("turbo"), (Some(Hold::Auto), false));
 }
+
+// ---------------------------------------------------------------------------
+// De ladder (30-11): treden op werk, stil na lange rust, warm als plafond.
+// ---------------------------------------------------------------------------
+
+/// Een knop met vier treden: stil 1000, basis 2000, midden 3000, top 4000
+/// MHz.
+#[derive(Default)]
+struct Knob4 {
+    at: usize,
+    sets: u32,
+}
+
+const MHZ4: [u32; 4] = [1000, 2000, 3000, 4000];
+
+impl Knob for Knob4 {
+    fn full(&mut self) -> Option<Level> {
+        self.step(3)
+    }
+    fn quiet(&mut self) -> Option<Level> {
+        self.step(0)
+    }
+    fn steps(&self) -> usize {
+        4
+    }
+    fn step(&mut self, i: usize) -> Option<Level> {
+        self.at = i;
+        self.sets += 1;
+        Some(Level {
+            value: MHZ4[i],
+            unit: "MHz",
+        })
+    }
+    fn mhz(&self, i: usize) -> u32 {
+        MHZ4[i]
+    }
+    fn ladder(&self) -> Option<Ladder> {
+        Some(Ladder::DEFAULT)
+    }
+}
+
+/// Een slot dat `busy` promille van zijn ene core bezig is, op een ladder.
+struct Climb {
+    g: Governor,
+    k: Knob4,
+    now: u64,
+    idle: [u64; 2],
+}
+
+impl Climb {
+    fn new() -> Self {
+        let mut c = Self {
+            g: Governor::new(),
+            k: Knob4::default(),
+            now: 0,
+            idle: [0; 2],
+        };
+        let b = c.g.boot(0, &mut c.k);
+        assert_eq!((b.why, b.rung), ("boot", (3, 4)));
+        c
+    }
+
+    /// `secs` seconden met het slot `busy` promille bezig, de kern stil.
+    /// Geeft de treden waar het beleid heen ging.
+    fn run(&mut self, secs: u64, busy: u64) -> Vec<(usize, &'static str)> {
+        let mut out = Vec::new();
+        for _ in 0..secs * 100 {
+            self.now += SAMPLE_NS;
+            self.idle[0] += EXPECT;
+            self.idle[1] += EXPECT * (1000 - busy) / 1000;
+            let s = [
+                Sample {
+                    live: true,
+                    idle: self.idle[0],
+                    cores: 1,
+                    running: true,
+                },
+                Sample {
+                    live: true,
+                    idle: self.idle[1],
+                    cores: 1,
+                    running: busy > 0,
+                },
+            ];
+            if let Some(c) = self.g.step(self.now, EXPECT, &s, &mut self.k) {
+                out.push((c.rung.0, c.why));
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn the_ladder_settles_on_the_base_without_work() {
+    let mut c = Climb::new();
+    // Licht werk (10%): van de top trede voor trede naar de basis.
+    let went = c.run(200, 100);
+    assert_eq!(went, [(2, "light"), (1, "light")]);
+    assert_eq!(c.k.at, 1);
+}
+
+#[test]
+fn a_short_burst_stays_on_the_base() {
+    let mut c = Climb::new();
+    c.run(200, 100);
+    // Twee seconden vol aan het werk: geen trede omhoog (het gemiddelde
+    // over 10 s komt er niet boven het doel).
+    assert_eq!(c.run(2, 1000), []);
+    assert_eq!(c.k.at, 1);
+}
+
+#[test]
+fn sustained_work_climbs_one_rung_at_a_time_and_does_not_swing() {
+    let mut c = Climb::new();
+    c.run(200, 100);
+    // 100% op de basis (2000 MHz) is 2000 MHz aan werk: boven 70% van 2000,
+    // dan boven 70% van 3000 (2100): twee treden, minstens 10 s ertussen.
+    let went = c.run(30, 1000);
+    assert_eq!(went, [(2, "load"), (3, "load")]);
+    // Daarna is hij op de top 50% bezig (2000 van 4000 MHz): het werk past
+    // niet ruim op 3000 (80% van 70% is 1680), dus hij blijft staan.
+    assert_eq!(c.run(120, 500), []);
+    assert_eq!(c.k.at, 3);
+}
+
+#[test]
+fn long_rest_goes_quiet_and_the_first_work_comes_back_at_once() {
+    let mut c = Climb::new();
+    let went = c.run(700, 0);
+    assert_eq!(went.last(), Some(&(0, "idle")));
+    // Eén druk venster: meteen de basis, niet hoger.
+    let back = c.run(1, 1000);
+    assert_eq!(back, [(1, "busy")]);
+}
+
+#[test]
+fn heat_caps_the_ladder_at_the_base_until_it_cools() {
+    let mut c = Climb::new();
+    c.g.temp_milli_c = 91_000;
+    assert_eq!(c.run(1, 1000), [(1, "hot")]);
+    // Werk genoeg voor de top, maar te warm: hij blijft op de basis.
+    assert_eq!(c.run(30, 1000), []);
+    // 85 C is nog niet koel; 79 C wel.
+    c.g.temp_milli_c = 85_000;
+    assert_eq!(c.run(15, 1000), []);
+    // Koel: weer omhoog, één trede per 10 s.
+    c.g.temp_milli_c = 79_000;
+    assert_eq!(c.run(15, 1000), [(2, "load"), (3, "load")]);
+}
+
+#[test]
+fn two_state_knobs_have_no_ladder() {
+    let mut w = World::new();
+    assert!(w.g.ladder.is_none());
+    w.until_quiet();
+}

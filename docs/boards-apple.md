@@ -356,9 +356,10 @@ flip stil wordt gezet (`Board::flip_quiesce`); de thermometer leest de
 CPU-die-sensoren uit aurora's lijst per machine (`chip.die_keys`) en elke
 10 s het systeemvermogen (`PSTR`). De fan volgt `hopos.fan.target` (60);
 `F0md` op de M6, `F0Md` op de M4, de unlock `Ftst`. De klokladder: stil
-plus 67, 85 en 100% van de top (P: de stand bij 75% van zijn maximum, E:
-zijn maximum), de M6 1440/972, 2340/1980, 3216/2640, 3696/2940, de M4
-912/900, 2088/1860, 2868/2496, 3300/2892 (P/E MHz). Gemeten (PSTR): de M6
+plus `hopos.steps` in procenten van de maximale klok (elke cluster de stand
+die er het dichtst bij ligt): de M6 49,67,77 = 1440/972, 2340/2304,
+3216/2940, 3696/2940, de M4 47,64,74 = 912/900, 2088/2172, 2868/2892,
+3300/2892 (P/E MHz). Boven ~75% stijgt de spanning snel. Gemeten (PSTR): de M6
 in rust 3,1 W, op stil 3,0 W; 10 cores vol 9,4 W, 47 C met de fan op zijn
 minimum (en 45 C met de fan van de firmware, die nooit opschaalt).
 

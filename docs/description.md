@@ -52,6 +52,16 @@ net kent geen kern. Alleen hopos kent alles en verbindt het.
 
 ## 3. Afspraken die overal gelden
 
+- **Firmware eerst** (Derek, 30-11-2026). Alles wat de firmware doet, doet
+  HopOS niet. Alles wat de firmware niet doet en wel gedaan moet worden,
+  doet HopOS wel. Dat "alles" is een vaste lijst: de CPU op- en
+  terugklokken (met de temperatuur die daarvoor nodig is, en de fan waar de
+  firmware hem laat liggen), het geheugen, de NVMe, het LAN, en in de
+  headfull-smaak USB en het scherm. Wat de firmware van een board regelt,
+  laat HopOS daar helemaal liggen, niet half; meer dan dit rijtje doet
+  HopOS niet. Voorbeelden: de klok van de Radxa en de Altra is van de
+  firmware; op de Mac mini M4 en M6 laat de SMC de fan op zijn minimum
+  staan (aurora: ook bij 93 C), dus daar stuurt HopOS hem.
 - **Eén eigenaar per staat**, en die eigenaar is een taak (het handboek,
   `rustdoc/README.md` §1). Wie iets wil, stuurt een bericht. Een tabel die
   één taak schrijft en velen kort lezen is een `Local<RefCell<T>>`. De twee

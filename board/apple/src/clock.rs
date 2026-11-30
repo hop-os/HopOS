@@ -200,18 +200,17 @@ fn nearest(mhz: &[u32], want: u64, upto: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// De treden: trede 0 de laagste stand van elke cluster, dan per procent uit
-/// `pcts` zoveel procent van de maximale klok van de machine (de P-cluster);
-/// elke cluster neemt de stand die daar het dichtst bij ligt, de E-cluster
-/// dus nooit boven zijn eigen maximum. Twee gelijke treden na elkaar
-/// worden één.
+/// De treden: trede 0 de laagste stand van elke cluster, dan per trede voor
+/// elke cluster zoveel procent van zíjn maximale klok (`pcts[0]` de
+/// E-cluster, `small`; `pcts[1]` de P-cluster, `big`), de stand die er het
+/// dichtst bij ligt. Een kortere lijst herhaalt zijn laatste waarde. Twee
+/// gelijke treden na elkaar worden één.
 #[must_use]
-pub fn rungs(mhz: [&[u32]; 2], first: u64, pcts: &[u32]) -> Rungs {
+pub fn rungs(mhz: [&[u32]; 2], first: u64, pcts: [&[u32]; 2]) -> Rungs {
     let mut r = Rungs {
         at: [[(0, 0); 2]; MAX_RUNGS],
         n: 0,
     };
-    let max = u64::from(mhz[1].iter().copied().max().unwrap_or(0));
     let ps = |i: usize| i as u64 + first;
     let mut push = |rung: [(u64, u32); 2]| {
         if r.n > 0 && r.at.get(r.n - 1) == Some(&rung) {
@@ -226,12 +225,13 @@ pub fn rungs(mhz: [&[u32]; 2], first: u64, pcts: &[u32]) -> Rungs {
         (ps(0), mhz[0].first().copied().unwrap_or(0)),
         (ps(0), mhz[1].first().copied().unwrap_or(0)),
     ]);
-    for &pct in pcts {
-        let want = max * u64::from(pct.min(100)) / 100;
+    for k in 0..pcts[0].len().max(pcts[1].len()) {
         let mut rung = [(0, 0); 2];
         for (c, slot) in rung.iter_mut().enumerate() {
             let m = mhz[c];
-            let i = nearest(m, want, m.len());
+            let p = pcts[c].get(k).or(pcts[c].last()).copied().unwrap_or(100);
+            let max = u64::from(m.iter().copied().max().unwrap_or(0));
+            let i = nearest(m, max * u64::from(p.min(100)) / 100, m.len());
             *slot = (ps(i), m.get(i).copied().unwrap_or(0));
         }
         push(rung);
@@ -377,8 +377,10 @@ fn table(raw: &[u8], out: &mut [u32; MAX_STATES], mv: &mut [u32; MAX_STATES]) ->
     n
 }
 
-/// De ladder uit de config: `hopos.steps` (procent van de maximale klok,
-/// standaard 50,65,75; `off` = twee standen), `hopos.steps.target` (70),
+/// De ladder uit de config: `hopos.steps.big` en `hopos.steps.small`
+/// (procent van de maximale klok van dat core-type, standaard 50,65,75 en
+/// dezelfde voor small; `hopos.steps.big=off` = twee standen),
+/// `hopos.steps.target` (70),
 /// `hopos.steps.up` (10 s),
 /// `hopos.steps.down` (60 s), `hopos.steps.idle` (600 s, `off`).
 pub(crate) struct Config<'a> {
@@ -386,12 +388,12 @@ pub(crate) struct Config<'a> {
 }
 
 impl Config<'_> {
-    fn pcts(&self, out: &mut [u32; MAX_RUNGS]) -> Option<usize> {
-        let v = (self.param)("hopos.steps");
+    /// De procenten van één core-type; `None` als de ladder uit staat.
+    fn pcts(&self, key: &'static str, out: &mut [u32; MAX_RUNGS]) -> Option<usize> {
+        let v = (self.param)(key);
         if v == "off" {
             return None;
         }
-        let v = if v.is_empty() { "50,65,75" } else { v };
         let mut n = 0;
         for (o, p) in out
             .iter_mut()
@@ -400,7 +402,7 @@ impl Config<'_> {
             *o = p;
             n += 1;
         }
-        (n > 0).then_some(n)
+        Some(n)
     }
 
     fn ladder(&self) -> Ladder {
@@ -511,10 +513,17 @@ pub(crate) fn knob(
         };
         cpu::println!("cpufreq: {name} table MHz@mV {}", Table(fm, vm));
     }
-    let mut pcts = [0u32; MAX_RUNGS];
-    let ladder = cfg.pcts(&mut pcts).map(|k| {
-        let r = rungs(m, chip.dvfs.first, pcts.get(..k).unwrap_or_default());
-        (r, cfg.ladder())
+    let (mut big, mut small) = ([0u32; MAX_RUNGS], [0u32; MAX_RUNGS]);
+    let ladder = cfg.pcts("hopos.steps.big", &mut big).map(|nb| {
+        let big: &[u32] = match nb {
+            0 => &[50, 65, 75],
+            n => big.get(..n).unwrap_or_default(),
+        };
+        let small = match cfg.pcts("hopos.steps.small", &mut small) {
+            Some(n) if n > 0 => small.get(..n).unwrap_or_default(),
+            _ => big,
+        };
+        (rungs(m, chip.dvfs.first, [small, big]), cfg.ladder())
     });
     Ok(PstateKnob {
         plan,
@@ -611,24 +620,27 @@ mod tests {
 
     #[test]
     fn the_ladder_of_the_m6() {
-        // apple-m6.cfg: 49, 67 en 77% van 4788 MHz.
-        let r = rungs([&M6_E, &M6_P], 2, &[49, 67, 77]);
+        // apple-m6.cfg: big 49,67,77 van 4788, small 67,90,100 van 2940.
+        let r = rungs([&M6_E, &M6_P], 2, [&[67, 90, 100], &[49, 67, 77]]);
         let mhz: Vec<[u32; 2]> = r.at[..r.n].iter().map(|x| [x[0].1, x[1].1]).collect();
-        assert_eq!(mhz, [[972, 1440], [2304, 2340], [2940, 3216], [2940, 3696]]);
+        assert_eq!(mhz, [[972, 1440], [1980, 2340], [2640, 3216], [2940, 3696]]);
+        // Eén lijst voor beide: elk van zijn eigen maximum.
+        let one = rungs([&M6_E, &M6_P], 2, [&[50], &[50]]);
+        assert_eq!([one.at[1][0].1, one.at[1][1].1], [1584, 2340]);
         // De p-states beginnen op de M6 bij 2.
         assert_eq!(r.at[0], [(2, 972), (2, 1440)]);
     }
 
     #[test]
     fn the_ladder_of_the_m4() {
-        // apple.cfg: 47, 64 en 74% van 4464 MHz.
         let e = [900, 1080, 1476, 1860, 2172, 2496, 2808, 2892];
         let p = [
             912, 1260, 1512, 1800, 2088, 2352, 2616, 2868, 3096, 3300, 3468, 3624, 3756, 3876,
             3936, 3984, 4044, 4104, 4416, 4464,
         ];
-        let r = rungs([&e, &p], 1, &[47, 64, 74]);
+        // apple.cfg: big 47,64,74 van 4464, small 64,86,100 van 2892.
+        let r = rungs([&e, &p], 1, [&[64, 86, 100], &[47, 64, 74]]);
         let mhz: Vec<[u32; 2]> = r.at[..r.n].iter().map(|x| [x[0].1, x[1].1]).collect();
-        assert_eq!(mhz, [[900, 912], [2172, 2088], [2892, 2868], [2892, 3300]]);
+        assert_eq!(mhz, [[900, 912], [1860, 2088], [2496, 2868], [2892, 3300]]);
     }
 }

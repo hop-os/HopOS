@@ -471,7 +471,7 @@ fn open_thermo(fan_pct: Option<u8>) -> Option<(Smc, DieSensors)> {
         die.len()
     );
     if let Some(pct) = fan_pct {
-        match smc.fan_fixed(pct) {
+        match smc.fan_fixed(crate::chip::CHIP.fan_mode, pct) {
             Ok((min, max, want)) => println!(
                 "smc: fan 0 fixed at {want:.0} rpm ({pct} % of {min:.0}..{max:.0}, hopos.fan) HOPOS_APPLE_FAN"
             ),

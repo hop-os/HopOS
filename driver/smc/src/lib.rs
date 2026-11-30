@@ -54,7 +54,7 @@ const FAN_MANUAL: u8 = 1;
 /// aurora `MACSMC_FAN_MODE_TIMEOUT_MS`.
 const FAN_MODE_TIMEOUT_NS: u64 = 10_000_000_000;
 /// Zoveel die-sensoren onthoudt [`Smc::die_sensors`].
-pub const MAX_DIE: usize = 40;
+pub const MAX_DIE: usize = 48;
 
 /// De die-sensoren van een machine ([`Smc::die_sensors`]).
 #[derive(Clone, Copy, Debug)]
@@ -472,8 +472,11 @@ impl Smc {
     /// zijn minimum, ook bij 93 C onder volle last (aurora
     /// `t8152-j873-thermal.dtsi`); voor een server is een hogere vaste stand
     /// de veilige kant.
-    pub fn fan_fixed(&mut self, pct: u8) -> Result<(f32, f32, f32)> {
-        let (mode, unlock, target) = (key("F0md"), key("Ftst"), key("F0Tg"));
+    /// `mode` is de modussleutel van de machine: `F0md` op de M6 (aurora
+    /// `t8152-j873g.dts`), `F0Md` op de Mac mini M4 (aurora
+    /// `hwmon-fan.dtsi`).
+    pub fn fan_fixed(&mut self, mode: &str, pct: u8) -> Result<(f32, f32, f32)> {
+        let (mode, unlock, target) = (key(mode), key("Ftst"), key("F0Tg"));
         let min = self.float(key("F0Mn"))?;
         let max = self.float(key("F0Mx"))?;
         if !(min > 0.0 && max >= min) {

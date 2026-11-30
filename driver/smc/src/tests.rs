@@ -249,12 +249,12 @@ fn fan_fixed_unlocks_system_mode_then_sets_a_target() {
         ("F0Tg", flt(1000.0)),
     ]);
     let mut s = open(&m, rt).unwrap();
-    assert_eq!(s.fan_fixed(40).unwrap(), (1000.0, 5000.0, 2600.0));
+    assert_eq!(s.fan_fixed("F0md", 40).unwrap(), (1000.0, 5000.0, 2600.0));
     assert_eq!(s.byte(key("F0md")).unwrap(), 1);
     assert_eq!(s.byte(key("Ftst")).unwrap(), 1);
     assert_eq!(s.float(key("F0Tg")).unwrap(), 2600.0);
     // Boven de 100 % blijft het maximum.
-    assert_eq!(s.fan_fixed(250).unwrap().2, 5000.0);
+    assert_eq!(s.fan_fixed("F0md", 250).unwrap().2, 5000.0);
 }
 
 #[test]

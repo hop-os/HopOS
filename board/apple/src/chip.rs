@@ -52,6 +52,8 @@ pub struct Chip {
     /// De SMC-sleutels van de CPU-die-sensoren (aurora's lijst per
     /// machine); leeg = geen thermometer.
     pub die_keys: &'static [&'static str],
+    /// De modussleutel van fan 0 (aurora): `F0Md` op de M4, `F0md` op de M6.
+    pub fan_mode: &'static str,
 }
 
 /// De p-states van een chip: waar de tabel begint, en of elk verzoek
@@ -118,8 +120,17 @@ pub const CHIP: Chip = Chip {
         known: true,
     },
     pmu: Some(crate::pmu::GEN1),
-    smc_sram: None,
-    die_keys: &[],
+    // aurora `t8132.dtsi` smc reg-names "sram".
+    smc_sram: Some((0x3_8de0_0000, 0x10_0000)),
+    fan_mode: "F0Md",
+    // aurora `t8132-j604-hwmon-rails.dtsi` (dezelfde SoC): Te* E, Tp* P.
+    die_keys: &[
+        "Te04", "Te05", "Te06", "Te08", "Te09", "Te0A", "Te0G", "Te0H", "Te0I", "Te0R", "Te0S",
+        "Te0T", "Te0U", "Te0V", "Te0W", "Te0X", "Tp00", "Tp01", "Tp02", "Tp04", "Tp05", "Tp06",
+        "Tp08", "Tp09", "Tp0a", "Tp0A", "Tp0b", "Tp0c", "Tp0C", "Tp0d", "Tp0D", "Tp0e", "Tp0E",
+        "Tp0f", "Tp0U", "Tp0V", "Tp0W", "Tp0X", "Tp0Y", "Tp0Z", "Tp1A", "Tp1B", "Tp1C", "Tp1E",
+        "Tp1F", "Tp1G", "Tp1Q", "Tp1R", "Tp1S", "Tp3O", "Tp3P", "Tp3S", "Tp3T", "Tp3W", "Tp3X",
+    ],
     eth: Some(Eth {
         ecam: 0x1c_b000_0000,
         mmio: 0xb_c000_0000,
@@ -170,6 +181,7 @@ pub const CHIP: Chip = Chip {
     },
     pmu: Some(crate::pmu::GEN4),
     smc_sram: Some((0x3_0de0_0000, 0x12_0000)),
+    fan_mode: "F0md",
     // aurora `t8152-j873-thermal.dtsi`: Te* de E-cluster, Tp* P en M.
     die_keys: &[
         "Te07", "Te08", "Te09", "Te0c", "Te0e", "Te0f", "Te0g", "Te0h", "Te0i", "Tp05", "Tp07",

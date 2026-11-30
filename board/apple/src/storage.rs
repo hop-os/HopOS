@@ -372,7 +372,7 @@ pub(crate) fn probe_disk(off: bool) -> Result<Option<Disk>, Error> {
 )]
 enum Thermo {
     Waiting(u32),
-    Open(Smc, DieSensors),
+    Open(Smc, DieSensors, u32),
     Off,
 }
 
@@ -383,28 +383,41 @@ static THERMO: LocalCell<Thermo> = LocalCell::cell(Thermo::Waiting(0));
 /// flip) laat dat Hop vallen (zijn eerste verbinding moet binnen 3 s terug
 /// zijn, 29-11). Na 15 s staat het net, ook na een flip.
 const THERMO_AFTER: u32 = 15;
+/// Om de zoveel tikken één regel met het systeemvermogen.
+const POWER_EVERY: u32 = 10;
 
 /// De temperatuur van de CPU-die in milligraden, elke tik ([`board::Thermal`]):
 /// het heetste van de `Te*`/`Tp*`-sensoren via een blijvend SMC-gesprek. Bij
 /// het openen zet hij de fan op `fan_pct` procent als dat gevraagd is. 0 =
 /// geen meting (nog niet open, uit, of `hopos.smc` niet aan).
-pub(crate) fn thermo(fan_pct: Option<u8>) -> i32 {
+pub(crate) fn thermo(fan: Fan) -> i32 {
     let mut t = THERMO.borrow_mut();
     if let Thermo::Waiting(n) = &mut *t {
         *n += 1;
         if *n < THERMO_AFTER {
             return 0;
         }
-        *t = match open_thermo(fan_pct) {
-            Some((smc, die)) => Thermo::Open(smc, die),
+        *t = match open_thermo(fan) {
+            Some((smc, die)) => Thermo::Open(smc, die, 0),
             None => Thermo::Off,
         };
     }
-    let Thermo::Open(smc, die) = &mut *t else {
+    let Thermo::Open(smc, die, n) = &mut *t else {
         return 0;
     };
+    *n = n.wrapping_add(1);
     match smc.die(die) {
-        Ok(Some(c)) => (c * 1000.0) as i32,
+        Ok(Some(c)) => {
+            // Elke POWER_EVERY tikken het vermogen van het hele systeem
+            // (`PSTR`, aurora `hwmon-common.dtsi` "Total System Power"):
+            // de meetlat voor het klokbeleid.
+            if *n % POWER_EVERY == 0
+                && let Ok(w) = smc.float(driver_smc::key("PSTR"))
+            {
+                println!("smc: system {w:.1} W, die {c:.1} C HOPOS_APPLE_POWER");
+            }
+            (c * 1000.0) as i32
+        }
         Ok(None) => 0,
         Err(e) => {
             println!("smc: {e}, the thermometer stops HOPOS_APPLE_SMC_FAIL");
@@ -419,14 +432,34 @@ pub(crate) fn thermo(fan_pct: Option<u8>) -> i32 {
 /// De fan blijft op zijn stand tot de nieuwe kern hem zet.
 pub(crate) fn thermo_quiesce() {
     let mut t = THERMO.borrow_mut();
-    if let Thermo::Open(smc, _) = &mut *t {
+    if let Thermo::Open(smc, _, _) = &mut *t {
         let _ = smc.quiesce();
         *t = Thermo::Off;
     }
 }
 
+/// Wat de kern met de fan doet (`hopos.fan`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fan {
+    /// Niet aanraken (geen `hopos.fan`).
+    Leave,
+    /// Terug naar de firmware (`hopos.fan=auto`).
+    Auto,
+    /// Vast op zoveel procent tussen minimum en maximum.
+    Fixed(u8),
+}
+
+impl Fan {
+    pub(crate) fn parse(v: &str) -> Self {
+        match v {
+            "auto" => Self::Auto,
+            _ => v.parse().map_or(Self::Leave, Self::Fixed),
+        }
+    }
+}
+
 /// Opent het SMC-gesprek, zoekt de die-sensoren en zet de fan.
-fn open_thermo(fan_pct: Option<u8>) -> Option<(Smc, DieSensors)> {
+fn open_thermo(fan: Fan) -> Option<(Smc, DieSensors)> {
     let (base, _) = fwinfo::reg("/arm-io/smc", 0)?;
     let (sram, sram_size) = match crate::chip::CHIP.smc_sram {
         Some(s) => s,
@@ -470,8 +503,15 @@ fn open_thermo(fan_pct: Option<u8>) -> Option<(Smc, DieSensors)> {
         "smc: thermometer on, {} die sensor(s), hottest {c:.1} C HOPOS_APPLE_TEMP",
         die.len()
     );
-    if let Some(pct) = fan_pct {
-        match smc.fan_fixed(crate::chip::CHIP.fan_mode, pct) {
+    let mode = crate::chip::CHIP.fan_mode;
+    if fan == Fan::Auto {
+        match smc.fan_auto(mode) {
+            Ok(()) => println!("smc: fan 0 back to the firmware (hopos.fan=auto) HOPOS_APPLE_FAN"),
+            Err(e) => println!("smc: fan 0 not returned ({e}) HOPOS_APPLE_FAN_FAIL"),
+        }
+    }
+    if let Fan::Fixed(pct) = fan {
+        match smc.fan_fixed(mode, pct) {
             Ok((min, max, want)) => println!(
                 "smc: fan 0 fixed at {want:.0} rpm ({pct} % of {min:.0}..{max:.0}, hopos.fan) HOPOS_APPLE_FAN"
             ),

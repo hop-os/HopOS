@@ -49,6 +49,8 @@ const CMD_NOTIFICATION: u8 = 0x18;
 
 /// `F0md`: de firmware houdt de fan in zijn eigen beleid ("system").
 const FAN_SYSTEM: u8 = 3;
+/// `F0md`: het beleid van de firmware.
+const FAN_AUTO: u8 = 0;
 /// `F0md`: handmatig, de fan volgt `F0Tg`.
 const FAN_MANUAL: u8 = 1;
 /// aurora `MACSMC_FAN_MODE_TIMEOUT_MS`.
@@ -505,6 +507,13 @@ impl Smc {
         self.write(mode, &[FAN_MANUAL])?;
         self.write(target, &want.to_le_bytes())?;
         Ok((min, max, want))
+    }
+
+    /// Geeft fan 0 terug aan de firmware (aurora `macsmc_hwmon_fan_auto` en
+    /// `relock`): de modus op automaat, de unlock dicht.
+    pub fn fan_auto(&mut self, mode: &str) -> Result {
+        self.write(key(mode), &[FAN_AUTO])?;
+        self.write(key("Ftst"), &[0])
     }
 
     /// De CPU-die-sensoren van deze machine uit `names` (`Te*` voor de

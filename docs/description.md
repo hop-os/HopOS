@@ -60,8 +60,10 @@ net kent geen kern. Alleen hopos kent alles en verbindt het.
   headfull-smaak USB en het scherm. Wat de firmware van een board regelt,
   laat HopOS daar helemaal liggen, niet half; meer dan dit rijtje doet
   HopOS niet. Voorbeelden: de klok van de Radxa en de Altra is van de
-  firmware; op de Mac mini M4 en M6 laat de SMC de fan op zijn minimum
-  staan (aurora: ook bij 93 C), dus daar stuurt HopOS hem.
+  firmware. Op de Mac mini M4 en M6 doet de firmware geen van beide: iBoot
+  zet de clusters op een vaste stand en laat ze daar (de M6: E op 972 MHz,
+  P op zijn top), en de SMC laat de fan op zijn minimum staan (aurora: ook
+  bij 93 C). Daar stuurt HopOS de klok en de fan.
 - **Eén eigenaar per staat**, en die eigenaar is een taak (het handboek,
   `rustdoc/README.md` §1). Wie iets wil, stuurt een bericht. Een tabel die
   één taak schrijft en velen kort lezen is een `Local<RefCell<T>>`. De twee

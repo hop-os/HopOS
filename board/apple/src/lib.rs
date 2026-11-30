@@ -263,7 +263,7 @@ impl board::Thermal for Apple {
         if self.boot_param("hopos.smc") != "1" {
             return 0;
         }
-        storage::thermo(self.boot_param("hopos.fan").parse().ok())
+        storage::thermo(storage::Fan::parse(self.boot_param("hopos.fan")))
     }
 }
 

@@ -1188,15 +1188,13 @@ fn onzinnige_maten_worden_geweigerd() {
 }
 
 #[test]
-fn describe_en_state_dragen_de_getallen() {
+fn describe_draagt_de_getallen() {
     let (d, s, _f) = decode_setup(Pixel::Nv12);
     let line = format!("{}", driver_codec::Show(&d, |d, f| d.describe(f)));
     assert!(
         line.contains("0x56648002") && line.contains("2 sessions"),
         "{line}"
     );
-    let st = format!("{}", driver_codec::Show(&d, |d, f| d.state(f)));
-    assert!(st.contains("lsid0") && st.contains("sched=1"), "{st}");
     drop(s);
 }
 

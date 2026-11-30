@@ -150,25 +150,6 @@ pub(crate) struct AllocParams {
     pub(crate) height: u16,
 }
 
-/// Tellers voor de bring-up: een beeld dat onderweg verdwijnt is aan de
-/// buitenkant niet te onderscheiden van een beeld dat er nooit was.
-#[derive(Copy, Clone, Debug, Default)]
-pub(crate) struct Stat {
-    pub(crate) decode_only: u32,
-    pub(crate) corrupt: u32,
-    pub(crate) rejected: u32,
-    pub(crate) unknown: u32,
-    pub(crate) ref_frame: u32,
-    pub(crate) stream_corrupt: u32,
-    pub(crate) flushes: u32,
-    pub(crate) flush_back: u32,
-    pub(crate) eos: u32,
-    pub(crate) rpc_allocs: u32,
-    pub(crate) rpc_pages: u32,
-    pub(crate) offers: u32,
-    pub(crate) returns: u32,
-}
-
 /// De staat van één hardware-sessie.
 pub(crate) struct Ses {
     pub(crate) open: bool,
@@ -206,7 +187,6 @@ pub(crate) struct Ses {
     pub(crate) out_ack: bool,
     /// Wat de aanroeper intussen aanbood.
     pub(crate) out_pend: BoundedVec<Buffer, MAX_HELD>,
-    pub(crate) stat: Stat,
 }
 
 impl Ses {
@@ -239,7 +219,6 @@ impl Ses {
             out_hold: false,
             out_ack: false,
             out_pend: BoundedVec::new(),
-            stat: Stat::default(),
         })
     }
 
@@ -265,7 +244,6 @@ impl Ses {
         self.out_hold = false;
         self.out_ack = false;
         self.out_pend.clear();
-        self.stat = Stat::default();
     }
 
     /// Bouwt de adresruimte en zet de sessie op haar hardware-slot. Faalt
@@ -576,7 +554,6 @@ impl Ses {
         let pages = b.size.div_ceil(PAGE) as u32;
         let va = self.place(hw, b.pa, pages, self.carries_bitstream(input))?;
         self.handle += 1;
-        self.stat.offers += 1;
         let h = Held {
             id: self.handle,
             buf: b,

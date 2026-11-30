@@ -57,7 +57,6 @@ impl Ses {
         }
         self.out_hold = true;
         self.out_ack = false;
-        self.stat.flushes += 1;
         if let Err(e) = self.msg.send(REQ_OUTPUT_FLUSH, &[]) {
             self.fail(e);
             return;
@@ -133,12 +132,8 @@ impl Ses {
                 self.schedule(hw);
             }
             RESP_EVENT => {
-                if body.len() >= 4 {
-                    match get32(body, 0) {
-                        EV_STREAM_CORRUPT => self.stat.stream_corrupt += 1,
-                        EV_STREAM_UNSUPPORTED => self.fail(Error::StreamUnsupported),
-                        _ => {}
-                    }
+                if body.len() >= 4 && get32(body, 0) == EV_STREAM_UNSUPPORTED {
+                    self.fail(Error::StreamUnsupported);
                 }
             }
             RESP_OUTPUT_FLUSHED => {
@@ -225,15 +220,12 @@ impl Ses {
                 continue;
             }
             let body = &buf[..n];
-            self.stat.returns += 1;
             let Some(h) = self.take(get64(body, BF_HOST_HANDLE)) else {
-                self.stat.unknown += 1;
                 continue; // Al opgeruimd, bijvoorbeeld door een flush.
             };
             if !input && self.out_hold {
                 // Teruggegeven door de flush, niet gedecodeerd: terug in de
                 // wachtrij, straks opnieuw op zijn vaste plek.
-                self.stat.flush_back += 1;
                 if self.out_pend.push(h.buf).is_err() {
                     self.fail(Error::Full {
                         cap: crate::session::MAX_HELD as u32,
@@ -254,16 +246,7 @@ impl Ses {
                 ev.tag = get64(body, BF_USER_TAG);
                 let flags = get32(body, BF_FLAGS);
                 if flags & FR_FLAG_CORRUPT != 0 {
-                    self.stat.corrupt += 1;
                     return self.fail(Error::CorruptFrame);
-                }
-                if flags & FR_FLAG_DEC_ONLY != 0 {
-                    self.stat.decode_only += 1;
-                } else if flags & FR_FLAG_REJECTED != 0 {
-                    self.stat.rejected += 1;
-                }
-                if flags & FR_FLAG_REF_FRAME != 0 {
-                    self.stat.ref_frame += 1;
                 }
                 ev.kind = Kind::Produced;
                 ev.layout = self.layout;
@@ -278,7 +261,6 @@ impl Ses {
                 // EOS op een frame is "dit is het LAATSTE beeld", niet "dit
                 // is geen beeld".
                 if flags & FR_FLAG_EOS != 0 {
-                    self.stat.eos += 1;
                     ev = self.split_eos(ev);
                 }
             } else if code == BUF_BITSTREAM && n >= BS_SIZE {
@@ -287,7 +269,6 @@ impl Ses {
                 let flags = get32(body, BS_FLAGS);
                 ev.key = flags & BS_FLAG_SYNC_FRAME != 0;
                 if flags & BS_FLAG_EOS != 0 {
-                    self.stat.eos += 1;
                     ev = self.split_eos(ev);
                 }
             } else {
@@ -415,8 +396,6 @@ impl Ses {
             });
             return 0;
         }
-        self.stat.rpc_allocs += 1;
-        self.stat.rpc_pages += pages;
         va
     }
 
@@ -466,7 +445,6 @@ impl Ses {
             return 0;
         }
         o.pages = want;
-        self.stat.rpc_pages += extra;
         va
     }
 

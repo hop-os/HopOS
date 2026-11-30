@@ -288,8 +288,8 @@ config in each image is one file per flavor from \`image/cfg\`:
 \`headless.cfg\` (open on your own LAN: no API key, console over TCP) or
 \`headfull.cfg\` (the same, and **welcome** on port 80). Where Hop lives is
 the board's default: the OS core on the Pis and the Radxa, a core of his
-own, a small one where the board has them, on the O6N, the Altra, the M4
-and the LicheeRV (\`hopos.hop.sharegroup\` and \`hopos.hop.coreclass\`
+own, a small one where the board has them, on the O6N, the Altra, the Mac
+minis and the LicheeRV (\`hopos.hop.sharegroup\` and \`hopos.hop.coreclass\`
 override it). A node without \`hopos.node\` names itself after its board
 and the tail of its MAC (\`rpi4-4c54\`).
 
@@ -301,6 +301,7 @@ and the tail of its MAC (\`rpi4-4c54\`).
 | Radxa Orion O6N (USB stick) | \`hopos-o6n-headless.img.gz\` | \`hopos-o6n-headfull.img.gz\` (media) |
 | Ampere Altra (USB stick) | \`hopos-altra-headless.img.gz\` | \`hopos-altra-headfull.img.gz\` |
 | Mac mini M4 | \`hopos-apple-headless.img.gz\` (USB stick: image, installer, README) | none |
+| Mac mini M6 | \`hopos-apple-m6-headless.img.gz\` (USB stick, the same form) | none |
 | Sipeed LicheeRV Nano | \`hopos-licheerv-headless.img.gz\` | none |
 
 Every image carries its node config (\`hopos.cfg\`) inside the kernel, in a
@@ -321,7 +322,7 @@ hop image hopos-rpi4-headless.img --config node.cfg --write /dev/rdiskN
 Without \`hop\`: \`gunzip -c hopos-rpi4-headless.img.gz | sudo dd of=/dev/rdiskN bs=4m\`
 gives a node with the default config of its flavor.
 
-The M4 stick is not a boot medium: write it to a USB drive, boot the mini
+The Mac mini stick is not a boot medium: write it to a USB drive, boot the mini
 into Recovery and run \`sh /Volumes/HOPOS/install.sh go\` (the README on
 the stick has the steps); from then on the Mac powers on into HopOS.
 

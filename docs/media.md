@@ -159,9 +159,8 @@ met een stream op `/data/clip.hevc` van het volume: `cargo build --release
 | 9 | stop Lumen midden in een film; start hem opnieuw | evict sluit de sessies binnen één seconde (de opruimtaak); de nieuwe levensduur opent op hetzelfde LSID | "all hardware sessions in use": een levensduur die niet viel |
 | 10 | twee films achter elkaar | na de eerste is de arena weer heel (`describe` na close) | minder vrij dan totaal: een lek in RPC-geheugen of tabellen |
 
-Een stille sessie (geen events, geen Fault) is de eerste vraag voor `state`:
-`enable`, `jobqueue`, per LSID `sched`, `irqhost`, `mmu` en de tellers
-(`flushes`, `flushback`, `eos`, `rpc[allocs]`, `bufs[offered back held]`).
+Een stille sessie (geen events, geen Fault): zoek de oorzaak met een
+testkern op de O6N, niet met herstelwerk in de driver (30-11).
 
 ## Firmware installeren na boot
 

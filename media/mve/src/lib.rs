@@ -334,48 +334,6 @@ impl<F: Firmware> Engine for Device<F> {
             }
         }
     }
-
-    fn state(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let r = self.hw.regs;
-        write!(
-            f,
-            "enable={} jobqueue={:#x} corelsid={:#x} irqve={:#x}",
-            r.enable.read(),
-            r.job_queue.read(),
-            r.core_lsid.read(),
-            r.irq_ve.read()
-        )?;
-        for (i, s) in self.ses.iter().enumerate().filter(|(_, s)| s.open) {
-            let Some(l) = r.lsid.get(i) else { continue };
-            let st = &s.stat;
-            write!(
-                f,
-                " | lsid{i} alloc={} sched={} irqhost={} lirqve={} mmu={:#x} frames[decodeonly={} corrupt={} rejected={} ref={} unknown={} streamcorrupt={} flushes={} flushback={} eos={}] rpc[allocs={} {}MB] bufs[offered={} back={} held={}] va[frame={:#x} prot={:#x}]",
-                l.alloc.read(),
-                l.sched.read(),
-                l.irq_host.read(),
-                l.lirq_ve.read(),
-                l.mmu_ctrl.read(),
-                st.decode_only,
-                st.corrupt,
-                st.rejected,
-                st.ref_frame,
-                st.unknown,
-                st.stream_corrupt,
-                st.flushes,
-                st.flush_back,
-                st.eos,
-                st.rpc_allocs,
-                (u64::from(st.rpc_pages) * mmu::PAGE) >> 20,
-                st.offers,
-                st.returns,
-                s.bufs.len(),
-                s.va_frame.next,
-                s.va_prot.next
-            )?;
-        }
-        Ok(())
-    }
 }
 
 /// De open sessie achter een handvat van déze engine.

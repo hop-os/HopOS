@@ -62,9 +62,8 @@ pub(crate) const MAX_BLOBS: usize = media_mve::FIRMWARE.len();
 /// grens van `codecFirmware.Load`).
 pub(crate) const MAX_BLOB: usize = 4 << 20;
 
-/// De antwoordplek van de bring-up en het meetinstrument, bij de
-/// lifecycle-actor en bij de hopfs-actor. Eén aanroeper tegelijk: de
-/// bring-up spawnt het meetinstrument pas als hij zelf klaar is.
+/// De antwoordplek van de bring-up, bij de lifecycle-actor en bij de
+/// hopfs-actor. Eén aanroeper tegelijk.
 static REPLY: Reply = Reply::new();
 
 /// Hoe lang de bring-up op de eigenaar van de pool wacht. Op een board

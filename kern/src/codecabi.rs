@@ -329,7 +329,7 @@ impl<E: Engine, L: Lives, C: CacheMaint> CodecService<E, L, C> {
         self.engine = Some(engine);
     }
 
-    /// De engine, voor diagnose en het meetinstrument van de kern.
+    /// De engine zelf (de bring-up en de toetsen).
     pub fn engine(&mut self) -> Option<&mut E> {
         self.engine.as_mut()
     }

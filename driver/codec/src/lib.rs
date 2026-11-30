@@ -738,16 +738,10 @@ pub trait Engine {
 
     /// Sluit alle sessies waarvan het handvat viel.
     fn reap(&mut self);
-
-    /// De hardwarestaat, voor diagnose: als er niets uit een sessie komt,
-    /// is de eerste vraag of het ijzer het werk aannam.
-    fn state(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("no state")
-    }
 }
 
 /// Maakt van een `fn(&self, &mut Formatter)` een `Display`, voor
-/// [`Engine::describe`] en [`Engine::state`] in een logregel.
+/// [`Engine::describe`] in een logregel.
 pub struct Show<'a, E: ?Sized>(
     pub &'a E,
     pub fn(&E, &mut fmt::Formatter<'_>) -> fmt::Result,

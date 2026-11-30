@@ -44,7 +44,6 @@ pub(crate) const BUF_BITSTREAM: u16 = 3002;
 pub(crate) const BUF_GENERAL: u16 = 3004;
 
 // Gebeurtenissen uit RESP_EVENT: over de stroom, niet over één buffer.
-pub(crate) const EV_STREAM_CORRUPT: u32 = 1;
 pub(crate) const EV_STREAM_UNSUPPORTED: u32 = 2;
 
 // Chroma zoals de firmware het meldt.
@@ -62,7 +61,6 @@ pub(crate) const FR_FLAG_FORCE_IDR: u32 = 0x0000_0400;
 pub(crate) const FR_FLAG_REJECTED: u32 = 0x0000_1000;
 pub(crate) const FR_FLAG_CORRUPT: u32 = 0x0000_2000;
 pub(crate) const FR_FLAG_DEC_ONLY: u32 = 0x0000_4000;
-pub(crate) const FR_FLAG_REF_FRAME: u32 = 0x0000_8000;
 pub(crate) const FR_FLAG_EOS: u32 = 0x0001_0000;
 
 /// De pixelformaat-code van de firmware is een bitveld, geen tabel met

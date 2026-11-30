@@ -47,7 +47,7 @@ qemu-system-aarch64 -M virt,gic-version=3,highmem-ecam=off,virtualization=on \
 	-device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.0 -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$FPORT-10.0.2.15:5556" \
 	-blockdev driver=null-co,node-name=disk0,size=67108864,read-zeroes=on \
 	-device virtio-blk-device,drive=disk0,bus=virtio-mmio-bus.1 \
-	-append "hopos.debugflip=1 hopos.watchdog=off hopos.guardtest=1" \
+	-append "hopos.debugflip=1 hopos.guardtest=1" \
 	-kernel "$ART/kern-a.elf" -no-reboot 2>"$ART/qemu.err" &
 QPID=$!
 trap 'kill $QPID 2>/dev/null || true' EXIT INT TERM

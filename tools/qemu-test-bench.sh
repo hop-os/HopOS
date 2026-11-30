@@ -42,9 +42,7 @@
 #                                          onder een trage draad met een paar
 #                                          ms RTT (image/qemu-run.sh WIRE=1,
 #                                          WIRE_BURST/WIRE_TIMER/WIRE_DELAY_US);
-#                                          met `hopos.tick=1` en
-#                                          `hopos.virtio.txq=16` in c de
-#                                          zendring die volloopt. Lees de
+#                                          met `hopos.tick=1` in c. Lees de
 #                                          netmeter out en de laatste
 #                                          HOPOS_TICK: sw(txdrop xoff) en
 #                                          nic(full held err). De slirp van

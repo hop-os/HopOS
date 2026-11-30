@@ -33,7 +33,7 @@ use board::Error;
 use board_raspi::driver_gicv2::Gic;
 use board_raspi::map::{self, L2, Tables};
 use board_raspi::{NicCtx, Raspi, Soc};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use cpu::irq::{Line, Trigger};
 use dev::Pa;
 use driver_brcmpcie::{EpBar, InWin, OutWin, Rc};
@@ -128,11 +128,6 @@ impl Soc for Bcm2712 {
     #[cfg(feature = "usb")]
     fn usb_hosts(ctx: &board_raspi::usb::UsbCtx) -> board::UsbHosts {
         usb::hosts(ctx)
-    }
-
-    /// De RP1-keten op 5 en 30 s (de flip-jacht van 30-09).
-    fn nic_diag() {
-        nic_diag();
     }
 
     fn tables() -> Option<Tables> {
@@ -425,7 +420,6 @@ fn wire_irq(rc: &Rc, nic: &mut Gem) -> Result<u32, &'static str> {
         .msix_table_addr(rc, &m)
         .ok_or("rp1: MSI-X BAR not assigned")?;
     let entry = Pa(RP1 + table + 16 * u64::from(RP1_INT_ETH));
-    MSIX_ENTRY.store(entry.0, Relaxed);
     dev::write32(entry, MIP_MSI_ADDR as u32);
     dev::write32(entry.add(4), (MIP_MSI_ADDR >> 32) as u32);
     dev::write32(entry.add(8), RP1_INT_ETH);
@@ -479,77 +473,6 @@ const RP1_BDF: Bdf = Bdf {
     dev: 0,
     func: 0,
 };
-
-/// De MSI-X-entry van de GEM in de RP1-tabel, zoals `wire_irq` hem zette
-/// (0 = nog niet), voor [`nic_diag`].
-static MSIX_ENTRY: AtomicU64 = AtomicU64::new(0);
-
-/// Registerdump van de RP1-NIC-keten voor de flip-jacht (30-09 en 03-10:
-/// warme flips vanuit de koud gebootte kaart-kern eindigden met een NIC die
-/// niets meer ontving): de RX-ring, dan de PCIe-kant (de status van de RC,
-/// het command-register van de RP1 met de bus-master-bit, de MSI-X-
-/// capability met enable en function mask, de entry met zijn mask-bit, het
-/// RP1-MSIX_CFG-woord en de MIP), dan de GEM zelf, met waar zijn
-/// RX-queue-pointer in onze ring staat. De tik roept hem op 5 en 30 s, dus
-/// een koude boot geeft de referentie en een landing het verschil.
-pub fn nic_diag() {
-    let rc = rc_bare(cpu::idle::now);
-    let (phy, dl) = rc.link_status();
-    if !(phy && dl) {
-        cpu::println!(
-            "net: rp1 diag: pcie {:#x} (phy {phy}, dl {dl}): link down, nothing behind it to read HOPOS_RP1_DIAG",
-            rc.status()
-        );
-        return;
-    }
-    // De RX-ring ligt vooraan in NET_DMA (driver_gem::Gem::new: rx_ring =
-    // dma). Eerst zoals de CPU hem leest, dan na een clean-en-invalidate
-    // van die regels: verschillen ze, dan leest de CPU uit zijn cache en is
-    // de ring niet non-cacheable gemapt.
-    let ring = Pa(map::NET_DMA.base);
-    let before = driver_gem::ring_words(ring);
-    dev::pull(ring, 64);
-    let after = driver_gem::ring_words(ring);
-    cpu::println!(
-        "net: rp1 diag: rx ring {:#x}: desc0..3 (w0,w1) {before:x?}, after invalidate {after:x?}",
-        ring.0
-    );
-    let cmd = rc.cfg_read32(1, 0, 0, 0x04);
-    let ctl = pcie::probe(&rc, RP1_BDF)
-        .and_then(|f| f.msix(&rc).map(|m| f.msix_control(&rc, &m)))
-        .unwrap_or(0);
-    let e = MSIX_ENTRY.load(Relaxed);
-    let entry = if e == 0 {
-        [0; 4]
-    } else {
-        [0u64, 4, 8, 12].map(|o| dev::read32(Pa(e).add(o)))
-    };
-    let cfg = dev::read32(Pa(RP1 + 0x10_8000 + 0x8 + 4 * u64::from(RP1_INT_ETH)));
-    let mip = [0x00u64, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70].map(|o| dev::read32(MIP.add(o)));
-    cpu::println!(
-        "net: rp1 diag: pcie {:#x}, rp1 cmd {cmd:#x} (bus master {}), msix ctl {ctl:#x} (enable {}, function mask {}), entry {entry:x?} (masked {}), msix_cfg[eth] {cfg:#x}, mip {mip:x?} HOPOS_RP1_DIAG",
-        rc.status(),
-        cmd & (1 << 2) != 0,
-        ctl & (1 << 15) != 0,
-        ctl & (1 << 14) != 0,
-        entry[3] & 1 != 0,
-    );
-    // SAFETY: RP1_ETH is het GEM-blok achter de getrainde link (net gelezen).
-    let g = unsafe { driver_gem::diag(RP1_ETH) };
-    cpu::println!(
-        "net: rp1 diag: gem nwctrl {:#x} nwcfg {:#x} nwstatus {:#x} dmacfg {:#x} txstatus {:#x} rxqbase {:#x} (rx desc {:?} of our ring) rxstatus {:#x} isr {:#x} imr {:#x} HOPOS_RP1_DIAG",
-        g[0],
-        g[1],
-        g[2],
-        g[3],
-        g[4],
-        g[5],
-        driver_gem::rx_index(g[5], ring.0 + RP1_BUS_OFF),
-        g[6],
-        g[7],
-        g[8]
-    );
-}
 
 /// Het slot-plan: dat van `board_raspi`, met de A76-nummering.
 pub mod slots {

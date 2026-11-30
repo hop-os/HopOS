@@ -124,8 +124,6 @@ pub trait Soc: 'static {
         let _ = ctx;
         board::UsbHosts::new()
     }
-    /// Eén diagnose van de NIC voor de tik ([`Board::nic_diag`]).
-    fn nic_diag() {}
 }
 
 /// De DTB van deze boot.
@@ -581,10 +579,6 @@ impl<S: Soc> Board for Raspi<S> {
     /// De cmdline (cmdline.txt, door de firmware in /chosen/bootargs gezet).
     fn bootargs(&self) -> &'static str {
         fdt().and_then(|f| f.bootargs()).unwrap_or("")
-    }
-
-    fn nic_diag(&self) {
-        S::nic_diag();
     }
 
     /// Stuurt de kick naar deze core zelf: de zelftest van het IPI-pad. Een

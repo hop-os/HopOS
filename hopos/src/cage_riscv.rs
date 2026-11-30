@@ -119,10 +119,9 @@ pub(crate) struct Installed {
 /// De riscv64-kant van de kooi: de switch-code in het kern-image.
 pub(crate) struct Rv {
     installed: Installed,
-    /// De ASID-bits van het hart van de kern (`oscore::asid_bits`), als de
-    /// rotatie daar ASID's gebruikt (`hopos.system.asid`); 0 = een flush per
-    /// wissel. Alleen een bewoner van de OS-core krijgt er een: een app-hart
-    /// flusht bij elke wissel.
+    /// De ASID-bits van het hart van de kern (`oscore::asid_bits`), als het
+    /// hart ze heeft (0 = een flush per wissel). Alleen een bewoner van de
+    /// OS-core krijgt er een: een app-hart flusht bij elke wissel.
     asid_bits: u32,
 }
 
@@ -195,11 +194,7 @@ pub(crate) fn new(plan: Plan) -> Result<SlotCage, Error> {
         tramp: Pa(switch::park_pc()),
         hash: code_hash(begin, end),
     };
-    let asid_bits = if crate::OS_ASID.load(Relaxed) {
-        cpu::riscv::oscore::asid_bits()
-    } else {
-        0
-    };
+    let asid_bits = cpu::riscv::oscore::asid_bits();
     Ok(Kooi::new(
         plan,
         Rv {
@@ -549,7 +544,6 @@ pub(crate) fn os_core(plan: &Plan) -> Result<OsCore, el2::Error> {
         board.clint(),
         board.clint_hart(),
         board.app_hart(hart).pmp,
-        crate::OS_ASID.load(Relaxed),
     )?;
     let ms = cpu::riscv::idle::hz() / 1000;
     let mut probe = |p: Probe, ticks: u64, kick: &dyn Fn()| {

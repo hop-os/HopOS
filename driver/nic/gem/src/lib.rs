@@ -243,52 +243,6 @@ unsafe fn regs(base: Pa) -> &'static Regs {
     unsafe { dev::regs(base) }
 }
 
-/// De eerste vier RX-descriptors (w0, w1) zoals de CPU ze nu leest, voor de
-/// diagnose: staat OWNED (bit 0 van w0) waar de hardware al vulde? `ring`
-/// is de RX-ring van een levende `Gem` (`rx_ring` uit `new`).
-#[must_use]
-pub fn ring_words(ring: Pa) -> [u32; 8] {
-    let mut out = [0u32; 8];
-    for i in 0..4 {
-        out[2 * i] = dev::read32(ring.add((i * 16) as u64));
-        out[2 * i + 1] = dev::read32(ring.add((i * 16 + 4) as u64));
-    }
-    out
-}
-
-/// Registerdump voor de diagnose (de flip-jacht van 30-09 op de Pi 5):
-/// NWCTRL, NWCFG, NWSTATUS, DMACFG, TXSTATUS, RXQBASE, RXSTATUS, ISR, IMR.
-///
-/// # Safety
-///
-/// `base` is het gemapte GEM-blok (de voorwaarde van `Gem::new`).
-#[must_use]
-pub unsafe fn diag(base: Pa) -> [u32; 9] {
-    // SAFETY: de voorwaarde van deze functie.
-    let r = unsafe { regs(base) };
-    [
-        r.nwctrl.read(),
-        r.nwcfg.read(),
-        r.nwstatus.read(),
-        r.dmacfg.read(),
-        r.txstatus.read(),
-        r.rxqbase.read(),
-        r.rxstatus.read(),
-        r.isr.read(),
-        r.imr.read(),
-    ]
-}
-
-/// Waar de RX-queue-pointer (RXQBASE gelezen: de descriptor die de DMA nu
-/// heeft) in de ring staat waarvan de eerste descriptor op busadres
-/// `ring_bus` ligt: de index, of `None` als hij erbuiten wijst (de ring van
-/// een vorige eigenaar, of een DMA die zijn nieuwe basis nooit oppakte).
-#[must_use]
-pub fn rx_index(rxqbase: u32, ring_bus: u64) -> Option<usize> {
-    let off = rxqbase.wrapping_sub(ring_bus as u32) as usize;
-    (off.is_multiple_of(16) && off / 16 < N_RX).then_some(off / 16)
-}
-
 /// Zet de GEM stil: RX en TX uit, de tellers en alle statusbits gewist,
 /// elke interrupt dicht en de latch leeg (Linux `macb_reset_hw`, ook de
 /// eerste stap van [`Gem::init`]). Ook voor een GEM die een vorige kern liet

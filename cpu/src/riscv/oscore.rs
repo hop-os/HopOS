@@ -122,15 +122,13 @@ pub fn asid_bits() -> u32 {
 
 impl OsCore {
     /// De rotatie over het plan `plan`, op hart `hart` met zijn wekker op
-    /// `clint`. `pmp` is de PMP van de CPU, voor de zelftest. `asids`: een
-    /// ASID per bewoner als het hart ze heeft (`false`: een flush per
-    /// wissel, de vergelijking op ijzer).
+    /// `clint`. `pmp` is de PMP van de CPU, voor de zelftest. Een ASID per
+    /// bewoner als het hart ze heeft, anders een flush per wissel.
     pub fn new(
         plan: &Plan,
         clint: Clint,
         hart: usize,
         pmp: pmp::Profile,
-        asids: bool,
     ) -> Result<OsCore, el2::Error> {
         let core0 = Core::new(0).ok_or(el2::Error::BadContext { pa: 0 })?;
         let sched = plan.park_mbox_pa(core0).map_err(el2::Error::Plan)?;
@@ -142,7 +140,7 @@ impl OsCore {
         // Geen app doet het (applib, Hop); een kooi op een app-hart mag het
         // nog steeds.
         let asid_bits = asid_bits();
-        let asids = asids && asid_bits > 0;
+        let asids = asid_bits > 0;
         if asids {
             arch::trap_vm();
         }

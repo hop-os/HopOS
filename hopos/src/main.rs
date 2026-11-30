@@ -431,7 +431,6 @@ fn setup(board: &'static Machine, el: u8, wd: watchdog::Armed) -> <Machine as Bo
     }
     conport::enable(kern::nodecfg::console_enabled(&node_cfg));
     TICK_LOG.store(node_cfg.one("hopos.tick") == "1", Relaxed);
-    OS_ASID.store(node_cfg.one("hopos.system.asid") != "0", Relaxed);
 
     // Het netwerkvlak (net.rs): de pomp op de NIC, de switch, poort 0 met
     // de node-stack, de lease en de system-listener; met een overdracht de
@@ -719,11 +718,6 @@ fn stack_high_water() -> u64 {
 /// de executor.
 /// `hopos.tick=1`: de tikregel elke seconde op de console, niet alleen de eerste drie.
 static TICK_LOG: AtomicBool = AtomicBool::new(false);
-/// `hopos.system.asid=0`: op riscv64 een TLB-flush bij elke wissel op de
-/// OS-core in plaats van een ASID per bewoner (cpu/src/riscv/oscore.rs), de
-/// vergelijking op ijzer. Standaard aan; arm64 heeft zijn VMID altijd.
-#[cfg_attr(not(target_arch = "riscv64"), allow(dead_code))]
-static OS_ASID: AtomicBool = AtomicBool::new(true);
 /// Het tiknummer: de hartslag van slot 0, de kern (SLOT_STATUS).
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
@@ -736,12 +730,6 @@ async fn tick(exec: &'static Executor) {
     let (mut refused, mut dropped) = (0u64, 0u64);
     loop {
         n += 1;
-        // De diagnose van de NIC op 5 en 30 s (de RP1-keten van de Pi 5, de
-        // flip-jacht van 30-09): een koude boot geeft de referentie, een
-        // landing het verschil.
-        if n == 5 || n == 30 {
-            BOARD.nic_diag();
-        }
         let due = start.saturating_add(n.saturating_mul(1_000_000_000));
         exec.until(due).await;
         TICKS.store(n, Relaxed);

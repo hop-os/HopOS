@@ -243,16 +243,6 @@ fn stop_is_macb_reset_hw_for_a_gem_someone_left_running() {
 }
 
 #[test]
-fn the_rx_queue_pointer_names_its_descriptor() {
-    let ring = 0x10_1400_0000;
-    assert_eq!(rx_index(0x1400_0000, ring), Some(0));
-    assert_eq!(rx_index(0x1400_0000 + 16 * 37, ring), Some(37));
-    assert_eq!(rx_index(0x1400_0000 + 16 * N_RX as u32, ring), None);
-    assert_eq!(rx_index(0x1400_0008, ring), None);
-    assert_eq!(rx_index(0x13ff_fff0, ring), None, "below the ring");
-}
-
-#[test]
 fn mdio_frames_and_a_stuck_bus() {
     let mut f = Fake::new();
     let b = f.base();

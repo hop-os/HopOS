@@ -49,7 +49,7 @@
 //! QEMU, zodat een `fatal` daar net zo reset als op ijzer).
 
 use crate::{BOARD, Machine};
-use board::{Board, Watchdog};
+use board::Watchdog;
 use core::cell::Cell;
 use core::fmt;
 use core::net::Ipv4Addr;
@@ -287,13 +287,12 @@ struct Hw {
 
 impl kern::watchdog::Hardware for Hw {
     fn arm(&mut self) -> bool {
-        // Bring-up (de M6, 29-11): zonder netwerk reset de guard de node na
-        // 120 s, en na een paar mislukte custom-boots keurt iBoot de volgende
-        // af tot er opnieuw geflasht wordt. `hopos.watchdog=off` laat de
-        // hardware ongewapend; de regel zegt het (HOPOS_WD_NONE). Nooit op
-        // een node die zonder toezicht draait.
-        if BOARD.boot_param("hopos.watchdog") == "off" {
-            self.why = "hopos.watchdog=off (bring-up: no hardware reset)";
+        // In debugflip-modus (bring-up, `crate::debugflip_mode`): zonder
+        // netwerk reset de guard de node na 120 s, en na een paar mislukte
+        // custom-boots keurt iBoot de volgende af (de M6, 29-11). Dan blijft
+        // de hardware ongewapend; de regel zegt het (HOPOS_WD_NONE).
+        if crate::debugflip_mode() {
+            self.why = "debugflip mode (bring-up: no hardware reset)";
             return false;
         }
         match BOARD.arm(Machine::WD_TIMEOUT_MS) {

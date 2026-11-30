@@ -104,6 +104,7 @@ members = [
 # twee binaries bouwen alleen voor een target (tools/gate.sh).
 default-members = [
     "dev",
+    "blkdev",
     "bounded",
     "heap",
     "sync",

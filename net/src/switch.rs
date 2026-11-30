@@ -713,7 +713,7 @@ impl<'a, R: Reader, W: Writer> Switch<'a, R, W> {
     /// `yield_now` zodat de doelnetstack consumeert vóór een nieuwe volle
     /// burst. Niets te doen: wachten op de bel of een commando, verder
     /// niets (de failsafe van 1 ms is weg sinds de kick en de deur van de
-    /// executor elke publicatie zien, docs/sequence-hopos.md §13.3). Keert
+    /// executor elke publicatie zien, docs/besluiten.md). Keert
     /// niet terug.
     pub async fn run(&mut self, buf: &mut [u8]) {
         loop {

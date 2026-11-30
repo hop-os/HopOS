@@ -12,7 +12,7 @@
 //! geen HFB. Boardvast bewezen in de Go-kern op 11-07, één boot: v5-rev,
 //! MAC-reset, PHY op adres 1, autoneg, ring-16-DMA, DHCP-lease.
 //!
-//! De lijn (docs/sequence-hopos.md §14.1 O3; Linux `bcmgenet_isr0`,
+//! De lijn (docs/besluiten.md O3; Linux `bcmgenet_isr0`,
 //! `bcmgenet_rx_ring16_int_enable` en `bcmgenet_tx_ring16_int_enable`):
 //! ring 16 meldt een ontvangen frame als `RXDMA_MBDONE` en een verzonden
 //! frame als `TXDMA_MBDONE` in INTRL2_0 (GIC SPI 157 op de BCM2711), elk met

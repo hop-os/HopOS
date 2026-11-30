@@ -262,7 +262,7 @@ cpu-percentage van een taak in zijn API (`cpu_percent` per taak,
 `kern_cpu_percent` en `hop_cpu_percent` per node in `GET /v1/agents`) is
 "100 min idle" over zijn eigen poll-interval. Dat is de enige meetlat; de
 consoleregel `HOPOS_SLOT_LOAD` van de kern rekende hetzelfde nog eens en is
-op 01-11 weg (sequence-hopos.md §14.6).
+op 01-11 weg (docs/besluiten.md, meten).
 
 Lees de twee zo:
 

@@ -25,7 +25,7 @@
 //! niets meer aan ([`freeze_for_flip`]); de nieuwe kern mount dezelfde
 //! schijf en vindt precies die generatie.
 //!
-//! Hard (docs/sequence-hopos.md §13.6): een schijf die er is maar faalt, een
+//! Hard (docs/besluiten.md): een schijf die er is maar faalt, een
 //! mount die faalt (een te klein venster, een blokfout, een boom die niet
 //! ontcijfert) en een actor of committer die niet spawnt, zijn `fatal`. Geen
 //! schijf is geen fout: dan weigert elke bestandscall luid.
@@ -158,7 +158,7 @@ impl core::fmt::Display for DevStats {
 /// mag maar één keer, en de schijf gaat naar [`start`]. Geen schijf is één
 /// regel en `None`: de node draait door en weigert elke bestandscall luid.
 /// Een schijf die faalt, is het ijzer: `fatal`; een schijf zonder lijn ook
-/// (docs/sequence-hopos.md §13.3).
+/// (docs/besluiten.md).
 #[inline(never)] // eigen frame, niet in dat van `setup` (main.rs)
 pub(crate) fn probe() -> Option<Disk> {
     match board::Board::probe_disk(&crate::BOARD) {

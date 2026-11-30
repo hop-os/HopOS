@@ -25,7 +25,7 @@
 //! 2. [`Request::Arm`]: de grant komt terug, de kooi wordt gebouwd (E5) en
 //!    gedispatcht. Faalt het startschot, dan is de uitkomst onbekend: de
 //!    kern kan de isolatie niet meer bevestigen, en dat is `fatal`
-//!    (docs/sequence-hopos.md §13.5; tot 01-11 een quarantaine).
+//!    (docs/besluiten.md; tot 01-11 een quarantaine).
 //!
 //! [`Request::Abort`] geeft een grant terug waarin nooit iets draaide: de
 //! gewone rollback.
@@ -438,7 +438,7 @@ pub struct ServicerCtl {
     gone: Signal,
     /// De bel van de servicer: werk in de outbox, een SMP-verzoek of een
     /// gevallen context, gezien bij de kick van de app-core of na een beurt
-    /// op de OS-core ([`Servicers::ring`], docs/sequence-hopos.md §13.3).
+    /// op de OS-core ([`Servicers::ring`], docs/besluiten.md).
     bell: Signal,
     /// De open system-verbindingen van deze levensduur. Die van een vorige
     /// levensduur tellen niet: zij houden hun eigen besturing vast. Tot

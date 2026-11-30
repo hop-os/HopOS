@@ -1,7 +1,7 @@
 //! De registers van een bewoner naar en uit zijn ctx-blok, één keer
 //! geschreven voor de twee overgangen op EL2: de switcher van een app-core
 //! (`switch.rs`) en de beurt op de OS-core (`oscore.rs`). Tot 07-11 stonden
-//! ze in beide, regel voor regel gelijk (docs/sequence-hopos.md §15.2 K2).
+//! ze in beide, regel voor regel gelijk (docs/besluiten.md K2).
 //!
 //! Elk fragment is een stuk tekst voor een `global_asm!`, zoals
 //! `cache_macros!` van de riscv-switcher: binnen de assembler-macro van een

@@ -33,7 +33,7 @@ mod storage;
 mod telemetry; // de thermiek op tik en heartbeat, en het klokbeleid (telemetry.rs)
 mod watchdog; // de node-watchdog: kern::watchdog op de hardware (watchdog.rs)
 
-// De vlakken (docs/sequence-hopos.md §14.3): headless is zonder flag, `gui`
+// De vlakken (docs/besluiten.md): headless is zonder flag, `gui`
 // en `media` staan los en trekken elk de bouwsteen `usb` mee. Een vlak dat
 // er niet is, komt als stub uit off.rs.
 #[cfg(feature = "media")]
@@ -200,7 +200,7 @@ extern "C" fn kmain(x0: u64, el: u64) -> ! {
     board.init_heap(&HEAP);
     // FLIP: de feitenpagina (O6). Een koude boot is een boot zonder handoff.
     board.discover(flip::facts(x0));
-    // De watchdog als eerste (docs/sequence-hopos.md §13.2): de hardware
+    // De watchdog als eerste (docs/besluiten.md): de hardware
     // staat er na `discover`, en vanaf hier eindigt elke `fatal` in een
     // reset, ook die van de verhuizing hieronder. Na een flip wapent dit de
     // teller die de vertrekkende kern liet lopen opnieuw, vóór het
@@ -385,7 +385,7 @@ fn setup(board: &'static Machine, el: u8, wd: watchdog::Armed) -> <Machine as Bo
         );
     }
     // De interrupts vóór elk device: de schijf en de NIC bedraden hun lijn
-    // in hun probe (docs/sequence-hopos.md §14.1 O3). Een controller die
+    // in hun probe (docs/besluiten.md O3). Een controller die
     // faalt, is het ijzer dat faalt (§13.3).
     let bell = board
         .start_interrupts()
@@ -504,7 +504,7 @@ fn nic_up(
     let landed = carried.is_some();
     match net::start(exec, nic, params, system_api(system), carried.flatten()) {
         Ok(()) => {}
-        // Een NIC zonder lijn is het board dat faalt (§14.1 O3): de pomp
+        // Een NIC zonder lijn is het board dat faalt (O3, docs/besluiten.md): de pomp
         // pollt niet, dus zonder lijn geen net.
         Err(e @ net::Error::NoLine) => cpu::fatal!("net: {e}"),
         Err(e) if landed => cpu::fatal!("net: {e} HOPOS_NET_FAIL"),

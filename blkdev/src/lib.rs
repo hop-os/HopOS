@@ -19,9 +19,9 @@
 //! er de [`BlockIo`] van die hopfs gebruikt: wie I/O wil, krijgt een ticket
 //! en wacht op zijn eigen completion; precies één wachter tegelijk kijkt
 //! naar het device (de "pacer"), op de bel van de IRQ-lijn plus de
-//! [`TERM`] (docs/sequence-hopos.md §13.1 R2: één bel, één termijn), en
+//! [`TERM`] (docs/besluiten.md R2: één bel, één termijn), en
 //! wekt de anderen waarvan de completion binnenkwam. Elke schijf heeft een
-//! lijn (§14.1 O3): het board bedraadt hem in `probe_disk`, en een schijf
+//! lijn (O3, docs/besluiten.md): het board bedraadt hem in `probe_disk`, en een schijf
 //! zonder lijn is een harde fout van de boot, geen poll.
 //! Tijdens het wachten draait de executor door. Zo kost een node met
 //! zestien opdrachten in de lucht één blik per bel, niet zestien.

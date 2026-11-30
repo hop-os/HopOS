@@ -713,7 +713,7 @@ impl Board for Rk3566 {
             Error::Nic("dwmac4 start failed")
         })?;
         // 8. De lijn. Een lijn die niet aan wil, is een fout: de pomp pollt
-        // niet (docs/sequence-hopos.md §14.1 O3).
+        // niet (docs/besluiten.md O3).
         NIC_ACK.set(nic.irq_ack());
         cpu::irq::enable(Line(GMAC1_INTID), Some(nic_ack), Some(&NIC_BELL))
             .map_err(|_| Error::Irq("dwmac4 line refused"))?;

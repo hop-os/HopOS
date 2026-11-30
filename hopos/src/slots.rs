@@ -9,7 +9,7 @@
 //!
 //! De kern plaatst alleen Hop. Elke andere app plaatst Hop via de
 //! system-API; de QEMU-rol `app` (een gestaged image dat de kern zelf
-//! plaatste) is weg sinds 01-11 (docs/sequence-hopos.md §14.1 O7): een
+//! plaatste) is weg sinds 01-11 (docs/besluiten.md O7): een
 //! productiebinary zonder testpad, en de toetsen lopen de echte weg.
 //!
 //! # Hop
@@ -39,7 +39,7 @@
 //! - **een Hop die faalt** (een fault, een exit die niemand vroeg, of een
 //!   nieuw image dat niet plaatst) is een node die faalt (Derek, 23-10):
 //!   de diagnoseregel (`HOPOS_HOP_FAULT`, `HOPOS_HOP_EXIT`), `HOPOS_HOP_DOWN`
-//!   en `fatal` (docs/sequence-hopos.md §13.4). Hop blijft liggen zoals hij
+//!   en `fatal` (docs/besluiten.md). Hop blijft liggen zoals hij
 //!   viel, de kern parkeert, de pets stoppen, de hardware reset, en de
 //!   koude boot start de Hop van het bootmedium. Falen gaat
 //!   naar het oude: is het ijzer de oorzaak, dan ontdoet een verse start in
@@ -117,7 +117,7 @@ mod arch {
                 "HOPOS_OS_SELFTEST_FAIL"
             }
         );
-        // Een rotatie die haar zelftest niet haalt, host niet (F14, §13.3).
+        // Een rotatie die haar zelftest niet haalt, host niet (F14, docs/besluiten.md).
         if !ok {
             cpu::fatal!("oscore: the self-test of the rotation failed");
         }
@@ -802,7 +802,7 @@ struct Supervisor {
 impl Supervisor {
     /// De lus: bewaken, en na elke vraag de volgende Hop. Een Hop die
     /// valt, of een nieuwe die niet plaatst, is het einde: `fatal`, en de
-    /// watchdog reset de node (docs/sequence-hopos.md §13.4).
+    /// watchdog reset de node (docs/besluiten.md).
     async fn run(mut self, mut core: usize) {
         loop {
             SAME.set(self.spec.as_ref().map(|_| self.current.source()));
@@ -1127,7 +1127,7 @@ pub(crate) fn staged_hop() -> Option<&'static [u8]> {
 /// stack en de system-listener). Zo is de plaatsing van Hop de stap na het
 /// net in de bootreeks: zijn eerste call vindt de listener. Zonder termijn:
 /// komt het net niet (geen kabel, geen DHCP), dan reset de ene guard van de
-/// watchdog de node (docs/sequence-hopos.md §14.1 O1), en de koude boot is
+/// watchdog de node (docs/besluiten.md O1), en de koude boot is
 /// de nieuwe poging. Zonder net (geen NIC, of een NIC die niet opkwam)
 /// start Hop meteen, met zijn slot-adres als endpoint (luid).
 async fn wait_uplink() -> Option<core::net::Ipv4Addr> {

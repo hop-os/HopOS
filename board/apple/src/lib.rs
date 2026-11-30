@@ -576,7 +576,7 @@ impl Board for Apple {
 /// poort uit de ADT plus INTA (`pcie::INTA`, gemeten 19-09: 1249 + 4 =
 /// 1253); één weg, geen knop (`hopos.nicirq` is weg, 01-11). Komt de lijn
 /// niet aan, dan is dat een fout: de pomp pollt niet (docs/sequence-hopos.md
-/// §14.1 O3).
+/// O3 (docs/besluiten.md)).
 fn wire_nic(nic: &mut Nic) -> Result<(), Error> {
     let name = nic::NAME;
     let base = pcie::port_irq_base();

@@ -160,7 +160,7 @@ pub fn park() -> ! {
     }
 }
 
-/// Hard falen (docs/sequence-hopos.md §13.2): één regel `HOPOS_FATAL
+/// Hard falen (docs/besluiten.md): één regel `HOPOS_FATAL
 /// <reden>` over de noodconsole, en deze core parkeert. Op de OS-core is
 /// dat ook het einde van de executor en dus van de pets: de watchdog
 /// reset de node. Geen retry en geen terugvalstand; de koude boot is de

@@ -28,7 +28,7 @@
 //!
 //! Een beëindiging die de kern niet kan bevestigen, heeft geen toestand: dat
 //! is `fatal` in de lifecycle, en de koude boot geeft alles terug
-//! (docs/sequence-hopos.md §13.5; tot 01-11 was dat een quarantaine).
+//! (docs/besluiten.md; tot 01-11 was dat een quarantaine).
 //!
 //! Een token vergeten (droppen) laat de claim in het grootboek staan: dat is
 //! de veilige kant, fail-closed. Het grootboek van de pool is de waarheid, de

@@ -66,7 +66,7 @@ board-apple = ["dep:board-apple"]
 # (image/apple-m4.sh met MODEL=m6, docs/boards-apple.md "De M6").
 board-apple-m6 = ["board-apple", "board-apple/t8152"]
 
-# De drie builds (docs/sequence-hopos.md §14.3): headless is zonder flag (het
+# De drie builds (docs/besluiten.md): headless is zonder flag (het
 # hok, het netwerk, opslag; geen regel scherm, media of USB), `gui` en
 # `media` staan los en trekken geen van beide de ander mee. Wat een build
 # niet heeft, komt als stub uit off.rs.

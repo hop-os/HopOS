@@ -2,7 +2,7 @@
 //! uitgeplugd wordt, en bedient opslag op verzoek. Een bouwsteen en geen
 //! keuze: de gui-smaak trekt hem mee voor toetsenbord en muis (feature
 //! `hid`), de media-smaak voor de optische drive; kaal is er geen regel van
-//! (docs/sequence-hopos.md §14.3). De Rust-vorm van `OLD/metal/gui/usbin`.
+//! (docs/besluiten.md). De Rust-vorm van `OLD/metal/gui/usbin`.
 //!
 //! WAAROM HOP DE CONTROLLER BEZIT EN NIET EEN APP. Het gui-ontwerp had hier
 //! een DeviceGrant staan: de app krijgt het registerblok in zijn kooi en

@@ -1,5 +1,5 @@
 #!/bin/sh
-# De media-kern op QEMU (docs/sequence-hopos.md §14.3): `--features media`
+# De media-kern op QEMU (docs/besluiten.md): `--features media`
 # zonder gui, met een kale qemu-xhci en zonder Hop. Groen alleen als:
 #
 #   kern    HOPOS_BOOT, HOPOS_NET_UP en HOPOS_SYSTEM_UP;

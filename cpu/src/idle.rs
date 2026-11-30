@@ -359,7 +359,7 @@ impl ArmSleeper {
                 }
                 // Geen deadline: alleen een interrupt wekt (de executor
                 // heeft altijd een timer, de tik van 1 s), geen vangrail
-                // ernaast (docs/sequence-hopos.md §13.3).
+                // ernaast (docs/besluiten.md).
                 let slept =
                     arch::wfi_until(deadline_ticks(now, until.unwrap_or(u64::MAX), self.hz));
                 arch::restore(daif);

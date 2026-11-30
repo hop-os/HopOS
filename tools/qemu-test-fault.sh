@@ -6,7 +6,7 @@
 # van applib vangen en melden, niet een sprong naar een lege VBAR_EL1 (de
 # eerste Pi 5-boot: `esr=0x82000005 far=0x200`, de tweede fault in plaats
 # van de eerste). Hop plaatst appspike (een job met `"env":{"FAULT":"1"}`,
-# sinds 01-11 de echte weg, docs/sequence-hopos.md §14.1 O7) in slot 2,
+# sinds 01-11 de echte weg, docs/besluiten.md O7) in slot 2,
 # en de kern drukt de fault bij de stop die Hop vraagt. Groen als de kern
 # de échte fault drukt:
 #

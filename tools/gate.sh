@@ -11,7 +11,7 @@
 # script. Dat laatste is het deel dat op een stick stuk kan gaan zonder dat
 # `cargo build` het ziet, dus de gate loopt het echte bouwpad.
 #
-# De drie builds (docs/sequence-hopos.md §14.3): headless (geen flag), `gui`
+# De drie builds (docs/besluiten.md): headless (geen flag), `gui`
 # en `media`, los van elkaar; beide trekken de bouwsteen `usb` mee. De toets
 # dat headless geen regel scherm, media of USB meeneemt, staat hieronder
 # (`cargo tree` per board).

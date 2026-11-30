@@ -73,8 +73,7 @@ alle zeven borden. De geschiedenis van een cel staat in git.
 | Uren lang plaatsen en stoppen | `sh tools/soak.sh NODE` (`FLIP=1` voor de flip erbij) | `SOAK` |
 
 Code: `apps/vitals` (README daar), `apps/bench` (protocol in
-`apps/bench/src/proto.rs`), `tools/netmeter`, `tools/meet.py`,
-`hopos/src/bench.rs`.
+`apps/bench/src/proto.rs`), `tools/netmeter`, `tools/meet.py`.
 
 Overal hetzelfde:
 - `test=rx` faalt zonder `url`. De standaardbron (cachefly) vraagt een
@@ -400,7 +399,7 @@ Bord:
 - Warme flip: zes keer, gen 4 op stempel I.
 - Console op het glas: 32 bpp.
 
-## Radxa Zero 3W
+## Radxa Zero 3E
 
 Opzet: 3.0.10, 04-10, tools/meet. Vitals met 2 cores, 128 MiB. Over de draad
 tegen de O6N (bench-serve :9000, vitals :8090).
@@ -617,6 +616,14 @@ met 1 app 80.521, rauw 175k met zestien. Vóór de bundel 7600 / 14.500 /
 Lezing: op M40 haalt app naar app op een P-core 4350 MB/s waar M33 6379
 deed, niet sneller dan op een E-core; Hop is daar nog 3.0.0. Rauw schrijven
 en app-opslag schrijven liggen onder de v2-lat.
+
+Het plafond (01-10, tegen M33): Linux of macOS op de M4, uit reviews en
+Asahi-metingen, niet door ons gemeten. Sequentieel rauw lezen 3000-3500
+MB/s (wij 1925), schrijven 2500-3000 (4950); willekeurig 4 KiB lezen één
+tegelijk 15.000-20.000/s (11.900), met wachtrij 100.000-200.000 (175.000
+rauw in de kern), door apps idem (25.000 met vier apps, 36.000 met acht);
+app naar app 5000-10.000 MB/s (6380). Wat ertussen zit: de OS-core (~27 µs
+per call) voor veel kleine leesopdrachten, en geen page cache.
 
 Nog te meten: *In rust* (na een Hop met telemetrie), de watchdogtoets.
 

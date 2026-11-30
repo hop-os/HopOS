@@ -14,7 +14,7 @@
 //!    het eerste levensteken, hoogstens [`GUARD_SECS`] lang, gemeten op de
 //!    rauwe teller (een klokzet van Hop mag die grens niet verschuiven).
 //!    Elke boot krijgt dezelfde termijn: koud, na een flip, na een reset
-//!    (O1 van 01-11, docs/sequence-hopos.md §13.2). Komt het levensteken
+//!    (O1 van 01-11, docs/besluiten.md). Komt het levensteken
 //!    niet, dan geen pets meer en reset de hardware: een Hop die al bij
 //!    zijn eerste start valt, of een node die geen net krijgt, is een
 //!    falende node (F5). Tot 01-11 aaide een koude boot hier onbegrensd

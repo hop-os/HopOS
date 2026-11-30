@@ -298,7 +298,7 @@ pub(crate) enum Error {
     /// De executor nam een taak niet aan.
     Spawn(&'static str),
     /// De NIC heeft geen lijn: elke NIC krijgt er een van zijn board
-    /// (docs/sequence-hopos.md §14.1 O3), de pomp pollt niet.
+    /// (docs/besluiten.md O3), de pomp pollt niet.
     NoLine,
 }
 

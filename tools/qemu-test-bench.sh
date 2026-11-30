@@ -26,7 +26,7 @@
 #                  zendt, de switch floodt: HOPOS_BENCH_MCAST recv=3.
 #
 # De meetbanken in de kern (hopos.idlestat, hopos.nvmebench) zijn op 01-11
-# weg (docs/sequence-hopos.md §14.6): de tellers van de OS-core staan in
+# weg (docs/besluiten.md): de tellers van de OS-core staan in
 # HOPOS_TICK, en de schijf meet BENCH=disk vanuit het hok.
 #
 # UDP meet netmeter wel, maar niet hier: de hostfwd van image/qemu-run.sh

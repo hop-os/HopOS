@@ -357,7 +357,7 @@ fn landed(h: Handoff) -> Landing {
 /// Na een landing: zodra het net luistert (`net::NET_READY`: lease,
 /// uplink, stack en de system-listener) is de flip binnen. Komt het net
 /// niet, dan wacht dit voorgoed en reset de ene guard van de watchdog de
-/// node (docs/sequence-hopos.md §14.1 O1); tot 01-11 had de flip daarvoor
+/// node (docs/besluiten.md O1); tot 01-11 had de flip daarvoor
 /// een eigen guard met een eigen klok.
 async fn settle() {
     crate::net::NET_READY.wait().await;

@@ -12,7 +12,7 @@
 //! docs/boards-pi.md).
 //!
 //! Netwerk: de geïntegreerde GENET v5 (`driver-genet`) op zijn lijn, GIC
-//! SPI 157 (INTRL2_0, ring 16; docs/sequence-hopos.md §14.1 O3). In de
+//! SPI 157 (INTRL2_0, ring 16; docs/besluiten.md O3). In de
 //! Go-kern was hij gepold. ONGETOETST op ijzer: QEMU `raspi4b` heeft geen
 //! GENET.
 //!

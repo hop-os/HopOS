@@ -145,7 +145,7 @@ fn open_hwmon(pcct: &[u8]) {
 /// zelftest hoorde de pomp nooit iets. Nooit INTx: dat doodt deze SoC
 /// (L83, 19-09). Geeft de lijn en de microseconden tot de eerste
 /// aflevering, of de reden: een NIC zonder lijn is een fout
-/// (docs/sequence-hopos.md §14.1 O3).
+/// (docs/besluiten.md O3).
 fn wire_nic(
     segs: &pcie::Segments,
     hit: &pcie::Found,

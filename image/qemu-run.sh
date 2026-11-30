@@ -146,7 +146,7 @@ case "${MEDIA:-}" in
 "" | 0) ;;
 1)
 	[ -z "${GUI:-}" ] || {
-		echo "qemu-run: MEDIA=1 and GUI= are separate builds (docs/sequence-hopos.md §14.3)" >&2
+		echo "qemu-run: MEDIA=1 and GUI= are separate builds (docs/besluiten.md)" >&2
 		exit 2
 	}
 	FEATURES=board-qemuvirt,media

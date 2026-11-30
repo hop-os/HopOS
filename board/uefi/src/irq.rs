@@ -9,7 +9,7 @@
 //!
 //! Welke van de twee, kiest het board, één weg per device en geen knop
 //! (Derek, 01-11; `hopos.nicirq` is weg). Een weg die niet opkomt, is een
-//! device zonder lijn, en dat is een fout (docs/sequence-hopos.md §14.1
+//! device zonder lijn, en dat is een fout (docs/besluiten.md
 //! O3), geen terugval op de andere:
 //!
 //! - MSI-X: de virtio-functies van QEMU, de NVMe overal, en de igb van de

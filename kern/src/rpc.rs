@@ -57,7 +57,7 @@
 //!
 //! Een blokfout van het device (onder een call, een lezing van de kern,
 //! een commit) is het ijzer dat faalt, geen antwoord aan een app: `fatal`,
-//! en de watchdog reset de node (docs/sequence-hopos.md §13.6). Tot 01-11
+//! en de watchdog reset de node (docs/besluiten.md). Tot 01-11
 //! ging hij als fout terug naar de app, en werd een mislukte commit
 //! stil herhaald.
 
@@ -907,7 +907,7 @@ impl<L: Console> Desk<'_, L> {
         match env.msg {
             FsMsg::Call(c) => self.admit_call(t, c, reply, idle),
             // Een commit tijdens een commit valt weg: `dirty` draagt wat
-            // daarna veranderde al naar de volgende (S16, §13.6).
+            // daarna veranderde al naar de volgende (S16, docs/besluiten.md).
             FsMsg::Commit(_) if self.frozen || self.committing => Admit::Done,
             FsMsg::Commit(why) => {
                 self.committing = true;

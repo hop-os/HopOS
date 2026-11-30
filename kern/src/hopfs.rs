@@ -975,7 +975,7 @@ impl<D: BlockIo> Fs<D> {
     /// Een bestandslaag die zijn boom vastlegt. Het metagebied is twee
     /// plekken van `min(16384, blocks/64)` blokken aan het begin.
     ///
-    /// Hard (docs/sequence-hopos.md §13.6): een venster dat te klein is voor
+    /// Hard (docs/besluiten.md): een venster dat te klein is voor
     /// twee plekken, een blokfout, en een geldige boom die niet ontcijfert,
     /// zijn een fout; de binary valt erop. Alleen "geen enkele geldige plek"
     /// is een lege boom. Tot 01-11 werd dat respectievelijk een vluchtige

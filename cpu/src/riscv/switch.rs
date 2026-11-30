@@ -611,7 +611,7 @@ __hopos_mentry:
     sd zero, {current}(sp)
     // De kick zegt het de kern, zoals a7 = 2: zijn servicer leest de laatste
     // woorden en ziet de dode context zonder te pollen
-    // (docs/sequence-hopos.md §13.3).
+    // (docs/besluiten.md).
     ld t0, {osbell}(sp)
     beqz t0, 44f
     fence iorw, iorw

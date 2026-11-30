@@ -762,7 +762,7 @@ impl Board for Uefi {
 
     /// De eerste virtio-net over PCI, op MSI-X via de ITS (vector 0 voor
     /// beide queues). Zonder MSI-X geen lijn, en dan een fout
-    /// (docs/sequence-hopos.md §14.1 O3).
+    /// (docs/besluiten.md O3).
     fn probe_nic(&self) -> Result<Option<Self::Nic>, Error> {
         if NIC_CLAIMED.load(Relaxed) {
             return Err(Error::Twice("probe_nic"));

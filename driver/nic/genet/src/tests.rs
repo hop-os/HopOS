@@ -259,7 +259,7 @@ fn link_decides_speed_and_duplex() {
     assert_eq!(rx_len((1514 << 16) | DMA_SOP | DMA_EOP), Some(1512));
 }
 
-/// De lijn (docs/sequence-hopos.md §14.1 O3): de ack sluit `RXDMA_MBDONE`
+/// De lijn (docs/besluiten.md O3): de ack sluit `RXDMA_MBDONE`
 /// en `TXDMA_MBDONE` in het masker en wist de status; `set_irq` en een lege
 /// ring met de lijn dicht zetten beide weer open (NAPI, de TX-completion
 /// erbij).

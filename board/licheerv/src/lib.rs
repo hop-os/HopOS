@@ -504,7 +504,7 @@ impl Board for LicheeRv {
             unsafe { probe.start(NET_DMA.base, NET_DMA.size, Self::node_mac(), phy.addr, None) }
                 .map_err(|_| Error::Nic("dwmac start failed"))?;
         // De lijn op de PLIC van de C906B ([`GMAC_IRQ`]); wil hij niet aan,
-        // dan is dat een fout (docs/sequence-hopos.md §14.1 O3). De kern
+        // dan is dat een fout (docs/besluiten.md O3). De kern
         // hoort een app op de C906L na elke slaap van hooguit 2 ms
         // (`cpu::riscv::idle::WFI_CAP_NS`): er is geen bel van de C906L naar
         // de C906B.

@@ -10,7 +10,7 @@
 # (de som en de ELF-toets van de kern kloppen), draait zijn toetsen, en
 # vertrekt dan uit zichzelf, ongevraagd: HOPOS_HOP_EXIT (of een fault). De
 # kern herstart hem niet: HOPOS_HOP_DOWN en HOPOS_FATAL (docs/
-# sequence-hopos.md §13.4), de kern parkeert, de pets stoppen, de i6300esb
+# besluiten.md), de kern parkeert, de pets stoppen, de i6300esb
 # loopt af, QEMU reset, en de reset laadt de loader-blobs opnieuw: de
 # staging draagt weer de Hop van de start. Groen alleen als:
 #

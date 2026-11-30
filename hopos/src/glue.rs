@@ -141,7 +141,7 @@ struct Door {
 /// raakt ze (de servicers, de deur van de executor).
 static DOORS: LocalCell<SlotVec<Door>> = LocalCell::cell(SlotVec::new());
 
-/// De deur van de outboxen (O10, docs/sequence-hopos.md §13.3): luidt de
+/// De deur van de outboxen (O10, docs/besluiten.md): luidt de
 /// servicer van elk slot met werk in zijn outbox, een SMP-verzoek of een
 /// gevallen context. Alleen kale loads plus de `pull` van de kop, zoals de
 /// blik in de TX-ringen (`net::switch::Published::ring`); de deur van de

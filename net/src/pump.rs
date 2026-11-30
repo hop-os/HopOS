@@ -7,7 +7,7 @@
 //! elke rij één producer: de `uplinkTxMu` van de Go-kern bestaat niet meer.
 //!
 //! Wachten: op de NIC-interrupt en de bel van de switch, verder niets. Elke
-//! NIC heeft een lijn (docs/sequence-hopos.md §14.1 O3): de kern start de
+//! NIC heeft een lijn (docs/besluiten.md O3): de kern start de
 //! pomp niet zonder. Geen vangrail ernaast (§13.3): een verloren wek is een
 //! fout die we repareren.
 //!

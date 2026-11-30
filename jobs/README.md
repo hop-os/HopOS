@@ -5,9 +5,12 @@ van de Go-boom (in git stond daar alleen `job-lumen.json`; de rest droeg
 geheimen en was genegeerd). Een spec gaat naar de leader van Hop:
 
 ```sh
-cp jobs/job-stulp.json jobs/job-stulp.local.json   # de geheimen invullen
+cp jobs/job-stulp.json jobs/job-stulp.local.json   # je eigen kopie: de geheimen invullen
 curl -X POST -d @jobs/job-stulp.local.json http://NODE:9080/v1/jobs
 ```
+
+De `.local.json` maak je zelf; hij staat niet in de boom (git negeert
+`jobs/*.local.json`).
 
 | Spec | Wat | Artifact |
 | --- | --- | --- |
@@ -23,7 +26,6 @@ curl -X POST -d @jobs/job-stulp.local.json http://NODE:9080/v1/jobs
 De inhoud is die van de Go-generatie, op de geheimen na: `TUNNEL_TOKEN`,
 `SPIN_MASTER_KEY`, `SPIN_WORKER_TOKEN`, `STULP_TOKEN` en
 `STULP_ATTACH_SECRET` staan hier als `<NAAM>`, want deze boom is publiek.
-Vul ze in een kopie in; `jobs/*.local.json` negeert git.
 
 De specs van Lumen en WebDAV wijzen naar een server op het eigen LAN (de
 Mac, of de node zelf op `10.100.0.1`), niet naar een release: zet het ELF

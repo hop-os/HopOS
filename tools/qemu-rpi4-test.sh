@@ -14,7 +14,7 @@
 #                   de DTB en een lees op 0xFE10_4000 is een external abort
 #                   (board_raspi::rng); de DRBG zaait op jitter, luid;
 #   de reset        dan wapent de kern de PM-watchdog, als eerste stap na
-#                   `discover` (docs/sequence-hopos.md §13.2, O2: de watchdog
+#                   `discover` (docs/besluiten.md, O2: de watchdog
 #                   is verplicht, er is geen knop om hem uit te zetten). QEMU
 #                   modelleert het PM-blok alleen als reset-knop: de schrijf
 #                   van FULL_RESET reset de machine METEEN

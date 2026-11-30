@@ -1,7 +1,7 @@
 //! De bouwsteen `usb` van de kern-binary: de USB-taak (Go: `usbin.Start` en
 //! `Manager.Run`). Geen keuze op zich: de gui-smaak trekt hem mee voor het
 //! toetsenbord en de muis, de media-smaak voor de optische drive, en kaal
-//! staat hier niets (off.rs; docs/sequence-hopos.md §14.3).
+//! staat hier niets (off.rs; docs/besluiten.md).
 //!
 //! Eigendom: de taak bezit de `usb::Manager` (alle controllers) als `&mut`
 //! en is de enige die een xHCI aanraakt. Wat hij leest, gaat als waarde

@@ -105,7 +105,7 @@ pub(crate) struct Armed {
 }
 
 /// Wapent de watchdog als eerste stap van de boot, in `kmain` meteen na
-/// `discover` (docs/sequence-hopos.md §13.2): vanaf hier loopt de ene guard
+/// `discover` (docs/besluiten.md): vanaf hier loopt de ene guard
 /// van `kern::watchdog`, ook over de verhuizing naar de OS-core en de
 /// synchrone rest van `setup` heen (de mount, de probe van de NIC). Na een
 /// verhuizing wapent de OS-core hem nog eens: de teller loopt door. Die

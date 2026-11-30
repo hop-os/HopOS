@@ -378,7 +378,7 @@ global_asm!(
 // exited: HVC 0, de coöperatieve exit. Dead en meteen roteren, zonder slaap:
 // er is net een plek vrij en een boot-pending buur mag direct. De kick zegt
 // het de kern: zijn servicer leest de laatste woorden en ziet de dode
-// context zonder te pollen (docs/sequence-hopos.md §13.3).
+// context zonder te pollen (docs/besluiten.md).
 .L\p\()_exited:
     ldr x1, [sp, #{sp_current}]
     mov x2, #{st_dead}

@@ -1,6 +1,6 @@
 //! `BENCH=disk`: hopfs gemeten waar een app hem ziet, door de system-API.
 //! Dit verving op 01-11 de schijf-bench in de kern (`hopos.nvmebench`,
-//! docs/sequence-hopos.md §14.6): meten gaat op één manier, vanuit het hok.
+//! docs/besluiten.md): meten gaat op één manier, vanuit het hok.
 //!
 //! [`BYTES`] sequentieel schrijven in happen van 1 MiB plus één `sync`,
 //! dezelfde bytes sequentieel lezen, en [`RANDOM_N`] willekeurige lezingen

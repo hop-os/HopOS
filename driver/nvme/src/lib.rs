@@ -798,7 +798,7 @@ impl<T: Transport> Nvme<T> {
 
     /// Meldt het I/O-queue-paar aan: CQ eerst, fysiek aaneengesloten, met
     /// interrupts op vector 0 (Linux `adapter_alloc_cq`): elke schijf heeft
-    /// een lijn (docs/sequence-hopos.md §14.1 O3).
+    /// een lijn (docs/besluiten.md O3).
     fn create_io_queues(&mut self) -> Result<(), T::Error> {
         let q = u32::from(Q_ENTRIES - 1) << 16;
         let id = u32::from(self.io.id);

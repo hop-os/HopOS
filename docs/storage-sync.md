@@ -16,7 +16,7 @@ bestaande commit uit: dataflush, metadata in de andere plek (body vóór
 kop), metadataflush. Pas daarna bevestigt hij. Zonder
 wijzigingen doet hij nog steeds een deviceflush. Een fout bij flush of
 metadatawrite is het ijzer dat faalt: de kern valt (`HOPOS_FATAL`) en de
-watchdog reset de node (docs/sequence-hopos.md §13.6); de app krijgt dan geen
+watchdog reset de node (docs/besluiten.md, hard falen); de app krijgt dan geen
 antwoord, en dus nooit een bevestiging die niet duurzaam is.
 
 De client herhaalt een verloren bevestiging niet. Zonder antwoord kan de

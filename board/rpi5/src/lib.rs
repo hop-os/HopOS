@@ -408,7 +408,7 @@ const fn mip_line(v: u32) -> (Line, Trigger) {
 
 /// Bedraadt de GEM-interrupt: RP1-MSI-X-entry naar de MIP naar de GIC.
 /// Elke stap die faalt, is een NIC zonder lijn: een fout met de reden
-/// (docs/sequence-hopos.md §14.1 O3).
+/// (docs/besluiten.md O3).
 fn wire_irq(rc: &Rc, nic: &mut Gem) -> Result<u32, &'static str> {
     // 1. De MSI-X-capability van de RP1 (bus 1, dev 0): tabel-BAR en offset.
     let f = pcie::probe(rc, RP1_BDF).ok_or("rp1: nothing on bus 1")?;

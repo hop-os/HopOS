@@ -7,7 +7,7 @@ had, krijgt een fout of een time-out van zijn stack en verbindt opnieuw
 ("internet is toch gemaakt om te herconnecten"). Fout flippen is fataal,
 zonder opvangmechanismen tot blijkt dat ze nodig zijn.
 
-**De vorm (§14.4): de flip is een gewone boot plus een handoff.** Kern B
+**De vorm (01-11, docs/besluiten.md): de flip is een gewone boot plus een handoff.** Kern B
 loopt dezelfde bootreeks als een koude boot; per stap begint hij leeg, of
 neemt hij het stuk van kern A over. Elk onderdeel kent alleen zijn eigen
 stuk: kern A vangt het (`capture`), kern B neemt het over (`restore`).
@@ -58,7 +58,7 @@ kern A opnieuw uit; de peer (de slirp van QEMU) had het oude tupel nog
 open en antwoordde de nieuwe SYN met een RST, en Hop kwam niet meer terug
 (01-11, twee van drie runs).
 
-**Na de 202 is er geen weg terug (§13.7).** Een vangst die faalt (hopfs
+**Na de 202 is er geen weg terug (docs/besluiten.md).** Een vangst die faalt (hopfs
 bevriest niet binnen 2 s, `snapshot` weigert, bijvoorbeeld bij een lopende
 stroom, het blob past niet), of een landing die een stuk niet terugkrijgt
 (het blob, de cage, een bewoner, de NIC): `HOPOS_FATAL`. Dat is de

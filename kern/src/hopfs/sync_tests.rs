@@ -113,7 +113,7 @@ fn barrier_survives_power_loss_in_place_overwrite_truncate_and_journal_remove() 
     );
 }
 /// Een commit die faalt, geeft zijn fout en laat de schijf bij de vorige
-/// generatie; de aanroeper valt dan (`fatal`, §13.6), er is geen tweede
+/// generatie; de aanroeper valt dan (`fatal`, docs/besluiten.md), er is geen tweede
 /// poging op dezelfde boom.
 #[test]
 fn every_commit_failure_is_returned_without_advancing_generation() {

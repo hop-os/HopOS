@@ -6,8 +6,8 @@ in docs/measurements.md, de details per board in docs/boards-*.md.
 
 ## De tabel
 
-De afvinkmatrix van de Go-tijd (OLD/docs/support.md: boot, idle en klokken,
-devices en diensten per board), nu voor v3 en bijgehouden op ijzer. Legenda:
+De afvinkmatrix van de Go-tijd (boot, idle en klokken, devices en
+diensten per board), nu voor v3 en bijgehouden op ijzer. Legenda:
 ✓ gezien op het board, ○ gebouwd maar op dit board nog niet gezien, ✗ ontbreekt
 of faalt, en een streep waar het bewust niet komt. Stand 04-10-2026, ochtend (main 182480b; Pi 4 P40, Pi 5 Q40, Radxa X40, O6N O40, M4 M40 met Hop 3.0.0, LicheeRV R40, Altra A56g met de boot-stack-fix; release v3.0.13 (abi::sha256 uit leancrypto, lean 3.1.12, Dialer::last_error; de VPU-stroomcyclus van 3.0.12; config als 3.0.11, stateless als default), Hop in de boom op v3.0.13 (9ea8e47, nog geen Hop-release); de media op 3.0.11, de O6N te flippen naar 3.0.12).
 Een cel zegt alleen of het slaagt, met hooguit de stempel of een paar
@@ -39,10 +39,9 @@ docs/measurements.md, de details per board in docs/boards-*.md.
 
 ### Nu
 
-- [ ] Hoofdstuk 8 van docs/description.md: alles geland behalve 8.7 en 8.8
-      (arm64 en riscv naast elkaar, de assembly: d8-isa2.patch ligt klaar
-      maar past niet meer op slots.rs na 8.10/8.11; na het weekend
-      herbasseren, puur opruimen zonder gedrag). 3.0.10 draagt de rest; op
+- [ ] docs/description.md §8: arm64 en riscv naast elkaar en de assembly
+      (d8-isa2.patch ligt klaar maar past niet meer op slots.rs; na het
+      weekend herbasseren, puur opruimen zonder gedrag). 3.0.10 draagt de rest; op
       ijzer te zien per bord bij de flip van 3.0.10 (bootregels gelijk,
       `HOPOS_SLOT_PUBLISH` voor Hop's poorten, `HOPOS_NVME_IRQ`).
 - [ ] De media met `hop image --config` op v3.0.11 (Derek; Hop blijft 3.0.8,
@@ -190,23 +189,3 @@ docs/measurements.md, de details per board in docs/boards-*.md.
 - [ ] Hop op de host: SIGTERM; de S3-lock met twee HopOS-nodes op ijzer.
 - [ ] De plugins als node (hoplb, hopdns, hopprom,
       cloudflared-lean met een echt token) en Replica (`sqlite-persist`).
-
-## Het plafond: Linux of macOS op dezelfde M4 tegen HopOS (01-10 avond, M33)
-
-Uit reviews en Asahi-metingen, niet door ons gemeten; HopOS wel.
-
-| pad | Linux/macOS op de M4 | HopOS M33 |
-| --- | --- | --- |
-| sequentieel lezen, rauw | 3000 tot 3500 MB/s | 1925 rauw, 1690 door de app |
-| sequentieel schrijven, rauw | 2500 tot 3000 | 4950 rauw, 1270 door de app |
-| willekeurig 4 KiB lezen, één tegelijk | 15.000 tot 20.000 per seconde | 11.900 |
-| willekeurig 4 KiB lezen, met wachtrij, één proces | 100.000 tot 200.000 | 175.000 rauw in de kern |
-| willekeurig 4 KiB lezen, door apps | 100.000 tot 200.000 (met page cache veel meer) | 25.000 met vier apps, 36.000 met acht |
-| app naar app, één stroom (loopback) | 5000 tot 10.000 MB/s | 6380 |
-| hete data uit RAM | page cache, tientallen GB/s | geen cache |
-
-App naar app zit op het Linux-niveau, de schijf zelf halen we (175.000 is
-het ijzer). Wat ertussen zit, de OS-core met ~27 µs per call, is de
-resterende factor vier tot acht voor veel kleine leesopdrachten door apps,
-naast de page cache voor hete data. Derek (01-10): "ik vind dit al
-behoorlijk". Geen haast.

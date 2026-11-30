@@ -32,7 +32,7 @@ bouwsteen `usb` met zijn HID-kant (`usb/hid`, `driver-hid`).
 De bouwsteen `usb` (de crate `usb`, `driver-xhci`, `driver-dwc3`,
 `hopos/src/usb.rs` en de `usb`-feature van het board) is geen keuze op
 zich: `gui` trekt hem mee voor toetsenbord en muis, `media` voor de
-optische drive, zonder de ander (docs/sequence-hopos.md §14.3). Wat een
+optische drive, zonder de ander (docs/besluiten.md, builds). Wat een
 build niet heeft, staat als stub in `hopos/src/off.rs`.
 
 | Crate | Wat het bezit |

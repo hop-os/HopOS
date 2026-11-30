@@ -13,9 +13,8 @@ De enige lijst van alle toetsen; de kop van elk script zegt welke markers
 hij eist en welke knoppen hij heeft. `sh image/qemu-run.sh` boot de kern op
 virt zonder toets.
 
-`sh tools/qemu-all.sh` draait alle ringen hieronder na elkaar (en de
-riscv-share- en riscv-flip-ring), per ring groen of ROOD met zijn laatste
-regel, en één eindregel; `sh tools/qemu-all.sh hop flip-uefi` alleen die.
+`sh tools/qemu-all.sh` draait alle ringen hieronder na elkaar, per ring
+groen of ROOD met zijn laatste regel, en één eindregel; `sh tools/qemu-all.sh hop flip-uefi` alleen die.
 Elke ring kiest vrije host-poorten, dus twee runners botsen niet.
 
 | Test | Wat hij bewijst |
@@ -42,7 +41,7 @@ Elke ring kiest vrije host-poorten, dus twee runners botsen niet.
 | `sh tools/qemu-test-store.sh` | de store-ops: appspike doet push, list, pull en drop op zijn map `apps/<cluster>/<job>/` in een S3-nep op de host, van app via kern naar Hop en terug (`HOPOS_APPSPIKE_STORE ok`) |
 | `python3 tools/qemu-test-sync.py` | de bevestigde opslagbarrière (`OP_SYNC`, [storage-sync.md](storage-sync.md)): Hop plaatst `apps/syncprobe` met een eigen volume, die schrijft en synct een journal en 8192 databasebytes, haalt het journal weg met een barrière op de map, en QEMU krijgt SIGKILL; de koude boot van hetzelfde volume leest de bytes terug en mist het journal (`HOPOS_SYNC_WRITE`, `HOPOS_SYNC_READ`) |
 | `sh tools/qemu-test-cluster.sh` (in de hop-repo) | een cluster van een QEMU-node en een host-agent met een S3-lock op `fakes3` (de nep-S3 in `tools/fakes3` van de hop-repo): beide nodes in `hop agents`, en na het hard doden van de host-leider wint de HopOS-node de lease en plaatst hij een job op de host |
-| `sh tools/qemu-test-flip.sh` | de kern-flip: hopfs bevroren en gecommit, de NAT-flows gevangen, de sprong, Hop overleeft zonder herstart, en een uitgaande TCP-verbinding van een app (rol FLIPCONN) loopt door: drie antwoorden via kern A, drie via kern B, over één verbinding |
+| `sh tools/qemu-test-flip.sh` | de kern-flip: hopfs vastgelegd, de sprong, Hop en een app met een uitgaande TCP-verbinding (rol FLIPCONN) draaien door; de verbinding mag breken (de conntrack gaat niet mee) en de app verbindt opnieuw; kern B neemt de lease over zonder DHCP |
 | `MISMATCH=1 sh tools/qemu-test-flip.sh` | een bundel met een andere switch-code wordt vóór de sprong geweigerd (Hop geeft 502) |
 | `OSCORE=1 sh tools/qemu-test-flip.sh` | de flip vanaf een verhuisde kern (ook met `BOARD=uefi OSCORE=2`) |
 | `BOARD=rpi4 sh tools/qemu-test-flip.sh` | de flip-ingang van de Pi op raspi4b: core 1 met x0 = de feitenpagina komt tot de kern en leest de DTB uit de pagina; met de DTB in x0 parkeert hij |
@@ -77,14 +76,14 @@ measurements.md. Zeven borden kosten ruim drie minuten.
 | Vlak | Doc | Wat erin staat |
 | --- | --- | --- |
 | Boards | [boards.md](boards.md), [boards-pi.md](boards-pi.md), [boards-radxa.md](boards-radxa.md), [boards-riscv.md](boards-riscv.md), [boards-apple.md](boards-apple.md) | per board het bouwen, de checklist met de verwachte regels, de interrupts, de watchdog, de klok en de thermiek; in boards.md ook de config van elke node en het config-venster |
-| Kern-flip | [flip.md](flip.md) | de procedure per board, de markers van kern A en kern B, de faalmodi, de boot-guard, de koude weg |
+| Kern-flip | [flip.md](flip.md) | de reeks met per stap leeg of uit de handoff, de procedure per board, de markers van kern A en kern B, de faalmodi |
 | Gui | [gui.md](gui.md) | de console op het glas, de framebuffer-grant aan een display-app, de USB-invoer, de beeldketen van de Radxa |
 | Media | [media.md](media.md) | de videocodec van de O6N (Linlon V8), de codec-dienst, de optische drive, de checklist en de meting (24 fps 4K P010) |
-| Apps | [apps.md](apps.md) | hoe een app slaapt op gebeurtenissen en niet op de klok, de bouwstenen (`readable()`, `select`, `after` als deadline), de meetlat `HOPOS_SLOT_LOAD`, het Go-equivalent, de lessen uit de Stulp-port (hartslag, budget, meten per taak en per schakel, geen staatkopieën, allocator, één eigenaar per peer, niet op ACKs wachten, faalpaden, wachtrijen, timers) en de reviewchecklist |
+| Apps | [apps.md](apps.md) | hoe een app slaapt op gebeurtenissen en niet op de klok, de bouwstenen (`readable()`, `select`, `after` als deadline), het Go-equivalent, de lessen uit de Stulp-port (hartslag, budget, meten per taak en per schakel, geen staatkopieën, allocator, één eigenaar per peer, niet op ACKs wachten, faalpaden, wachtrijen, timers) en de reviewchecklist |
 | Meten | [measurements.md](measurements.md) | per board de laatste v3-meting naast de lat van v2, het gereedschap, en de handleiding voor het bijwerken; `tools/soak.sh` voor uren |
 | Geheugen | [heap.md](heap.md), [stacktask.md](stacktask.md) | de gedeelde allocator van kern en apps (vrije lijsten, plafond, tellers) en waarom; synchrone C-code als taak met een eigen stack (`applib::stacktask`) |
 | Opslag | [storage-sync.md](storage-sync.md) | de bevestigde opslagbarrière `OP_SYNC` voor een database in een app |
-| Reviews | [description.md](description.md), [sequence-hopos.md](sequence-hopos.md), [review-2026-10-01.md](review-2026-10-01.md), [review-port-2026-10-02.md](review-port-2026-10-02.md) | de omschrijving laag voor laag met wat dubbel of scheef is; de volgorde in de tijd met per stap de afweging, en wat te schaven valt (24-10); de leesreview van 1 oktober (wat weg kan); de port-review Go v2.2.7 naast Rust v3 |
+| Ontwerp | [description.md](description.md), [sequence-hopos.md](sequence-hopos.md), [besluiten.md](besluiten.md) | de omschrijving laag voor laag met wat nog dubbel of scheef is; de volgorde in de tijd met per stap de afweging; de besluiten die gelden en wat open is |
 
 ## Images per board
 
@@ -99,6 +98,7 @@ gui-smaak op de boards met een framebuffer ([gui.md](gui.md)).
 | Radxa Zero 3E | `image/radxa-zero3.sh` | [boards-radxa.md](boards-radxa.md) |
 | QEMU virt riscv64, LicheeRV Nano (SG2002) | `tools/qemu-riscv-test.sh`, `image/licheerv-agent.sh` | [boards-riscv.md](boards-riscv.md) |
 | Mac mini M4 (t8132) | `image/apple-m4.sh` | [boards-apple.md](boards-apple.md) |
+| Mac mini M6 (t8152) | `MODEL=m6 sh image/apple-m4.sh`; de release: `hopos-apple-m6-headless.img.gz` | [boards-apple.md](boards-apple.md) |
 | Kern-flip-bundel (elk board) | `image/flip-bundle.sh` | [flip.md](flip.md) |
 | Een release (elk board headless en headfull, de bundels, de apps) | `tools/release.sh <versie>` (`--dry-run`: alleen bouwen) | [jobs/README.md](../jobs/README.md) |
 
@@ -129,7 +129,7 @@ slot, de uptime, de verzoeken en de heap. Daarna de meetreeks uit
 [measurements.md](measurements.md) en een flip uit [flip.md](flip.md).
 
 De console van een node zonder UART aan de laptop: `nc NODE 5555` geeft
-eerst de bewaarde console (een ring van 64 KiB, de hele boot) en leest dan
+eerst de bewaarde console (de ring van 32 KiB, die een reset overleeft) en leest dan
 live mee; hoogstens vier lezers tegelijk, en de vijfde hoort
 `console: full, 4 readers`. Een lezer die weg is (een FIN, een RST, een
 mislukte schrijf, of 10 s data uit zonder ack) geeft zijn plaats meteen

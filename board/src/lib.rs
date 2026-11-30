@@ -41,7 +41,7 @@ pub mod dtb;
 pub mod heap;
 pub mod stage;
 // De USB-hosts (usb.rs): alleen met de bouwsteen `usb` (de gui- of de
-// media-smaak, docs/sequence-hopos.md §14.3).
+// media-smaak, docs/besluiten.md).
 #[cfg(feature = "usb")]
 mod usb;
 #[cfg(feature = "usb")]
@@ -485,14 +485,14 @@ pub trait Board: Sync + Watchdog + Thermal + ClockKnob {
     /// Geeft de bel die de IRQ-deur luidt: een taak wacht erop en roept
     /// dan [`dispatch_interrupts`](Board::dispatch_interrupts). Een lijn
     /// die niet aan wil, is een fout: de kern start dan niet
-    /// (docs/sequence-hopos.md §13.3).
+    /// (docs/besluiten.md).
     fn start_interrupts(&self) -> Result<&'static Signal, Error>;
 
     /// Claimt, behandelt en sluit elke wachtende interrupt. Draait in een
     /// taak, nooit in exception-context.
     fn dispatch_interrupts(&self) -> Dispatched;
 
-    /// Vindt en initialiseert de NIC, met zijn lijn (§14.1 O3): een lijn
+    /// Vindt en initialiseert de NIC, met zijn lijn (O3, docs/besluiten.md): een lijn
     /// die niet aan wil is [`Error::Irq`]. `Ok(None)` = geen NIC. Eén keer
     /// per boot: na een `Err` is er geen tweede poging, de guard van de
     /// watchdog reset de node en de koude boot probeert opnieuw. De probe
@@ -523,7 +523,7 @@ pub trait Board: Sync + Watchdog + Thermal + ClockKnob {
     }
 
     /// Vindt en initialiseert de schijf, met zijn lijn
-    /// (docs/sequence-hopos.md §14.1 O3): na
+    /// (docs/besluiten.md O3): na
     /// [`start_interrupts`](Board::start_interrupts). `Ok(None)` = geen
     /// schijf aan dit board; een lijn die niet aan wil is
     /// [`Error::Irq`]. Eén keer (de bench leent hem, dan neemt de opslag

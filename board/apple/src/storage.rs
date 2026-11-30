@@ -22,7 +22,7 @@
 //!    Lezen mag de hele schijf (de GPT); schrijven weigert de driver buiten
 //!    het venster.
 //!
-//! De lijnen (docs/sequence-hopos.md §14.1 O3, [`wire_lines`]): de
+//! De lijnen (docs/besluiten.md O3, [`wire_lines`]): de
 //! completion van de NVMe en de ontvangst van de mailbox van de
 //! coprocessor (die wacht op een bevestiging vóór hij verder DMA doet),
 //! allebei op de AIC, allebei vastgehouden tot de driver ze bediende

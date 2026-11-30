@@ -30,7 +30,7 @@
 #
 # Het ABI-bewijs met appspike loopt de echte weg: Hop plaatst hem
 # (tools/qemu-riscv-test-hop.sh). De kern plaatst sinds 01-11 alleen Hop
-# (docs/sequence-hopos.md §14.1 O7).
+# (docs/besluiten.md O7).
 #
 # Rood is rood: een ontbrekende marker, een HOPOS_PANIC of een
 # HOPOS_EXCEPTION drukt de hele console af en faalt.

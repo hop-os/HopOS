@@ -23,7 +23,7 @@
 //! - Interrupts zijn uitsluitend HOP-werk. Een app-core wordt nooit een
 //!   target van de controller en houdt zijn maskers dicht; een app heeft
 //!   geen lijn en geen controller.
-//! - Elke wacht op een bel heeft één termijn (docs/sequence-hopos.md §13.1
+//! - Elke wacht op een bel heeft één termijn (docs/besluiten.md
 //!   R2): geen vangrail ernaast. Een verloren wek is een fout die we
 //!   repareren, niet afdekken.
 

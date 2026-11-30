@@ -428,7 +428,7 @@ impl Board for QemuVirt {
 
     /// Vindt het virtio-net-slot, zet de driver op in de NIC-DMA-regio en
     /// hangt zijn lijn aan de GIC. Een lijn die niet aan wil, is een fout:
-    /// de pomp pollt niet (docs/sequence-hopos.md §14.1 O3).
+    /// de pomp pollt niet (docs/besluiten.md O3).
     fn probe_nic(&self) -> Result<Option<Self::Nic>, Error> {
         if NIC_CLAIMED.load(Relaxed) {
             return Err(Error::Twice("probe_nic"));

@@ -41,7 +41,7 @@
 #                   HOPOS_APP_RNG source=jitter": de app kreeg zaad op zijn
 #                   control-page (CTRL_RNG_SEED), niet "geen zaad";
 #   Hop en appspike het ABI-bewijs langs de echte weg (sinds 01-11,
-#                   docs/sequence-hopos.md §14.1 O7: de kern plaatst alleen
+#                   docs/besluiten.md O7: de kern plaatst alleen
 #                   Hop): Hop staat gestaged in slot 1 (HOP_UP, HOP_LEADER),
 #                   en van buiten gaat er één jobspec naar zijn leader. Hop
 #                   haalt appspike van een artifact-server op de host en

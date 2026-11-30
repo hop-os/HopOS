@@ -8,10 +8,10 @@ schrijven", verzamelt wat dubbel of scheef lijkt, met paden.
 
 Stand: main op 333d91e (04-10-2026), met het config-venster van a6ceae5.
 Regelnummers verschuiven; de padnamen blijven.
-Bijgewerkt op 24-10-2026 (main op 2d1ed1f) langs de code: wat sinds 04-10
-anders is, staat in de tekst, en in §8 staat bij elk thema wat er opgelost
-is. De volgorde in de tijd en de afwegingen per stap:
-[sequence-hopos.md](sequence-hopos.md).
+Bijgewerkt op 24-10-2026 (main op 2d1ed1f) langs de code; §8 houdt
+alleen wat nog open is (30-11). De volgorde in de tijd en de afwegingen per
+stap: [sequence-hopos.md](sequence-hopos.md); de besluiten:
+[besluiten.md](besluiten.md).
 
 ## 1. In één alinea
 
@@ -191,7 +191,7 @@ het adres). `PrivOp::Slots` geeft de bezette slots in stukken, zoals
    (de kooi spawnt er één voor deze levensduur, `Cage::serve`), dispatch, en
    wachten tot de boot niet meer pending is. Een
    fout vóór de dispatch is een rollback; een onzekere dispatch is
-   `HOPOS_FATAL` (de watchdog reset, docs/sequence-hopos.md §13.5).
+   `HOPOS_FATAL` (de watchdog reset, docs/besluiten.md).
 4. **Draaien.** De servicer leest de outbox (logregels naar de console en
    `NEXT_LOG`, SMP-verzoeken naar de lifecycle).
 5. **Stop.** `STOP_SLOT` met een termijn (Hop: 3 s): de kill-vlag met die
@@ -426,10 +426,10 @@ de fan op 26%.
 
 ### 4.11 Wat pollt en waarom
 
-De kern wacht op een bel (R1 van docs/sequence-hopos.md §13.1): de NIC, de
+De kern wacht op een bel (R1, docs/besluiten.md): de NIC, de
 kick van een app-core (het interne LAN: de TX-ringen en de outboxen), de
 schijf, en de timer van een deadline. Elke NIC en elke schijf heeft een
-lijn (§14.1 O3); een board dat er geen bedraadt, start niet. Op de lijn
+lijn (O3); een board dat er geen bedraadt, start niet. Op de lijn
 van de NIC zit ook de TX-completion (elke driver, sinds 01-11): een volle
 TX-ring die leegloopt, wekt de pomp (`netif_wake_queue`). Daarnaast
 wacht elke wacht hoogstens zijn termijn (de 5 s van een blok-opdracht,
@@ -452,19 +452,17 @@ watchdog (2 s), `HOPOS_TICK` (1 s), de telemetrie (1 s), de flow-expiry van
 de NAT (30 s), de commit van hopfs (`COMMIT_EVERY`), de meetregel van de
 schijf (10 s), de timers van TCP en de vernieuwing van de DHCP-lease.
 
-Nog een poll, bij een andere agent van 01-11 (§14.8); weg of naar een bel,
-of anders deze tabel in:
+Nog open: een poll die weg moet, naar een bel, of anders de tabel hierboven
+in.
 
-| Wat | Waar | Ritme | Eigenaar |
+| Wat | Waar | Ritme | Wat ervoor nodig is |
 | --- | --- | --- | --- |
-| De stop wacht op een stille context | `kern/src/slots.rs` (`STOP_POLL`) | 10 ms | D (de exit-kick bestaat nu: de stop kan op de kick wachten) |
-| Hop bewaken, en wachten tot hij weg is | `hopos/src/slots.rs` (`HOP_WATCH`, `LEAVE_POLL`) | 1 s, 50 ms | A/D (§13.4) |
-| De TCP-lezers van de console | `kern/src/conport.rs` (`POLL`) | 100 ms | B (§14.5) |
-| De UART-pomp zolang de UART achterloopt | `hopos/src/conport.rs` (`UART_STEP`) | 1 ms | B (§14.5) |
-| De input-listener op de stack | `hopos/src/net.rs` (`STACK_RETRY`) | 100 ms | A/C (§13.3) |
-| De lease-lus | `hopos/src/net.rs` | 5 s | A (§13.3); `nic_retry` is weg (01-11): geen link is geen net, de guard reset |
-| De slaap van een app-core in de yield | de switcher (`SCHED_SLEEP_CAP`, 10 ms op QEMU riscv), §8.12 | 10 ms | open: de kern zet bij een stop de wek-latch van de keten |
-| De beurt van een bewoner van de OS-core | `cpu::el2::TURN_CAP_NS` | 10 ms | open: het kwantum van de gedeelde OS-core, zie het rapport van E |
+| De stop wacht op een stille context | `kern/src/slots.rs` (`STOP_POLL`) | 10 ms | de exit-kick bestaat: de stop kan op de kick wachten |
+| Hop bewaken, en wachten tot hij weg is | `hopos/src/slots.rs` (`HOP_WATCH`, `LEAVE_POLL`) | 1 s, 50 ms | een bel voor de exit van een bewoner |
+| De UART-pomp zolang de UART achterloopt | `hopos/src/conport.rs` (`UART_STEP`) | 1 ms | |
+| De input-listener op de stack | `hopos/src/net/input.rs` (`STACK_RETRY`) | 100 ms | starten na `NET_READY` |
+| De slaap van een app-core in de yield | de switcher (`SCHED_SLEEP_CAP`, 10 ms op QEMU riscv) | 10 ms | de kern zet bij een stop de wek-latch van de keten |
+| De beurt van een bewoner van de OS-core | `cpu::el2::TURN_CAP_NS` | 10 ms | het kwantum van de gedeelde OS-core |
 
 ## 5. De lagen één voor één
 
@@ -564,7 +562,7 @@ van kern invult en de taken spawnt: `slots`, `kooi`, `cage`/`cage_riscv`,
 Features buiten het board: `gui`, `media` en `vhe`. Headless is zonder
 flag; `gui` en `media` staan los en trekken elk de interne bouwsteen `usb`
 mee; wat een build niet heeft, staat als stub in `off.rs`. Meten gaat op
-één manier (sequence-hopos.md §14.6): tellers op de control-page,
+één manier (docs/besluiten.md): tellers op de control-page,
 `SLOT_STATUS`, Hop rekent.
 
 ### 5.7 gui, media en usb
@@ -624,367 +622,67 @@ eigen netstack. De kern plaatst ze via dezelfde weg (ABI-stempel 10).
 | `docs/flip.md`, `gui.md`, `media.md`, `apps.md`, `go-apps.md` | De vlakken |
 | `docs/heap.md`, `stacktask.md`, `storage-sync.md`, `ipv6.md` | Losse ontwerpen |
 | `docs/measurements.md` | Metingen per board naast v2 |
-| `docs/review-*.md`, `sequence-hopos.md` | Momentopnames van reviews; de volgorde in de tijd met per stap de afweging (24-10) |
+| `docs/sequence-hopos.md`, `besluiten.md` | De volgorde in de tijd met per stap de afweging; de besluiten en wat open is |
 | `ALLES.md` | De lijst van wat er nog moet |
 | `jobs/README.md` | Jobspecs en het releaseschema |
 
 ## 7. Wat nergens in deze repo staat
 
 Hop zelf (`agentd-hopos` in de hop-repo), de `hop`-CLI met `hop image`,
-leannet, leanhttp en de andere lean-crates, de Go-SDK `metal/v2`, en de
-kopie van applib in Stulp (`stulp/vendor/applib`).
+leannet, leanhttp en de andere lean-crates, en de Go-SDK `metal/v2`.
 
-## 8. Opgevallen bij het schrijven
+## 8. Open bij het schrijven
 
-Wat hieronder staat kwam boven toen de lagen naast elkaar lagen. Het is per
-thema gegroepeerd, niet per crate, omdat de meeste dubbelingen over een
-laaggrens lopen. **H** = beide kanten in de code gelezen, **M** =
-waarschijnlijk, **V** = vermoeden. Regelaantallen zijn schattingen.
+Wat dubbel of scheef is en nog zo in de code staat (nagelopen 30-11); wat
+opgelost is, staat in git. Gedrag en besluiten:
+[besluiten.md](besluiten.md); de polls: §4.11.
 
-Nagelopen op 24-10: op 8.7 en 8.8 na is elk thema op 04-10 aangepakt, met
-de commit bij de kop. Wat opgelost is, staat in de vorm van nu; wat bleef,
-staat erbij als open of bewust.
+### 8.1 Dubbel of scheef
 
-### 8.1 Mogelijke fouten (eerst kijken)
+- **arm64 en riscv naast elkaar.** `ArmSleeper::resident` en
+  `RvSleeper::resident` zijn bijna kopieën, het `sleep`-skelet ook, en het
+  fault-rapport van de OS-core (`settle`), met kleine verschillen (de kick
+  in `settle` alleen op arm). De kooi bouwen: op arm in `cpu::el2::stage2`,
+  op riscv in `hopos/src/cage_riscv.rs` en nog een keer in de zelftest van
+  `board/qemuvirt-riscv/src/cage.rs`. `cpu::el2` draagt arch-neutrale
+  delen die riscv gebruikt (roster, de rotatieregel, `OS_STATS`, `chain`).
+- **arm64 assembly.** Het EL2-regime voor bewoners staat in de switcher én
+  in `oscore::arch::prepare`. "MMU en caches uit" staat op vijf plekken;
+  drie boot-stubs (cpu, uefi, apple) hebben elk eigen MAIR/TCR/SCTLR, en
+  dezelfde letterlijke waarden (HCR, SCTLR, CPTR) staan in
+  `cpu/src/boot.rs`, `board/raspi/src/arch.rs`, `board/uefi/src/entry.rs`
+  en `board/uefi/src/el2.rs`. Deels moet het blob blijven. De MMU-aanzet
+  van applib staat twee keer (`applib/src/rt.rs`, `applib/src/smp.rs`).
+- **Vier FP-beleiden en drie TLB-beleiden** over arm en riscv, OS-core en
+  app-core.
+- **Wachtpagina's:** geen onder de boot-stack op UEFI en riscv, geen op de
+  verhuisde kern-stack (`cpu::smp::NODE_STACK`), geen tussen de stack en de
+  heap van een app.
+- **`Core`** twee keer, met twee betekenissen: fysiek in `abi::layout`,
+  logisch in `kern`.
+- **Klok en slaap:** `blkdev::Pace` en `dvfs::Host` naast `sync::Timer` en
+  `executor::ExecTimer`; de klokparameter heet per driver `clock` of `now`.
+- **De watchdog-drivers** staan nog in `board/` (`board/*/src/watchdog.rs`,
+  `wdt.rs`); alleen de DW-WDT is een driver (`driver/dwwdt`).
+- **Link en PHY** per driver; `mdio::wait_link` is alleen een voorstel
+  (quirks per chip).
+- **Tellen in plaats van een klok:** de MDIO van gem (`MDIO_POLLS`) en de
+  redistributor-wek van gicv3 (`WAKER_POLLS`).
+- **store:** `done[i]` is nog een `Signal` per plek (`kern/src/store.rs`),
+  geen `Oneshot`.
+- **Het koude linkadres** staat per board in `image/flip-bundle.sh`
+  (`COLD=`), niet uit een linkersymbool.
+- **Taken in een box** tegen de handboekregel "statische taken"
+  (`rustdoc/README.md`, buiten deze repo): bewust, maar de regel zelf staat
+  nog.
 
-Nagelopen op 04-10; wat een fout was, is gerepareerd.
+### 8.2 Keuzes
 
-- **O6N: `hopos.system.core=small` viel terug.** `BOARD.os_core()` kwam via
-  `Deref` bij `Uefi::os_core` met de MADT-klassen (op de Cix allemaal 0,
-  dus alles big). Nu kiest `board_uefi::On::os_core` (de O6N en de Altra
-  zijn sinds a0eaeb0 `On<Cix>` en `On<Ampere>`) via `Uefi::os_core_by` met
-  de klassen van het board; `small` is core 2 (MPIDR
-  0x000), `big` core 0. Hosttoets in `board/o6n/src/class.rs`; op ijzer nog
-  niet gezien.
-- **De kern na `move_to_os_core` draaide op 64 KiB zonder wachtpagina.**
-  Gemeten: 122 KB op virt, 139 KB onder EDK2. `cpu::smp::NODE_STACK` is nu
-  256 KiB zoals de boot-stack, en de stackmeter meet de stack waarop de kern
-  draait (hij wiste tot dan van de boot-stack tot aan de nieuwe sp). Een
-  wachtpagina heeft die stack nog niet.
-- **Hop op twee manieren gebouwd.** Opgelost: alle image-scripts gebruiken
-  `tools/hop-build.sh`.
-- **`gem::transmit` spint niet meer**: sinds bca6c70 zet hij de descriptor,
-  schrijft TSTART en keert terug (`tx_restart`).
-- **stmmac had een eigen `poll_until`**: nu `dev::poll_until`.
-- **`claim` en `filter_map(Core::new)`** (`kern/src/slots.rs`): kan niets
-  raken. Zonder groep ligt de run helemaal in de app-cores, de OS-core komt
-  alleen met een groep.
-- **De grenzen van de flip-handoff**: één set in `kern::kernflip`
-  (`MAX_FLIP_*`, de volumes uit `abi`), voor de export en voor `decode`.
-
-### 8.2 Hetzelfde begrip, meer definities
-
-Opgelost op 04-10 (c6e0bf8, "abi als enige waarheid"), op wat hieronder
-als open of bewust staat na.
-
-- `Region`: `abi::Region` in kern en `fw::fdt`; `board::Region` blijft
-  (bewust: zijn basis is een getypte `Pa`). `Slot` één keer
-  (`abi::layout::Slot`, zestien bits, ook in de kern). `Core` nog twee
-  keer met twee betekenissen (fysiek in abi, logisch in kern); de trait in
-  heap heet `CoreId`. H.
-- `Full<T>` één keer: `bounded::Full`. H.
-- `Pool`: `sync::Pool` heet `Futures`, `kern::pool::CorePool` heet
-  `Places`; `abi::layout::Pool` is de enige pool. H.
-- **Het adresplan** één keer, in `abi::layout` (`slot_ip4`, `slot_mac`,
-  `port_ip4`, `port_mac`, `ip4_port`); `net::plan` en `applib::net` geven
-  het door, en de inverse in `kern::system::slot_from_remote` en
-  `net::gw::from_host` is `ip4_port`. H.
-- **De NAT-staat voor de flip** één keer: `abi::NatState<F>` met
-  `abi::MAX_FLOWS`, naast `abi::FlowState`. `NatSnapshot` en de omzetting
-  in hopos zijn weg. H.
-- **`Timer`**: één `sync::Timer` voor kern, xhci en dwc3, één
-  `executor::ExecTimer` voor hopos en applib. Bewust gebleven:
-  `applib::sys::Timer` (een slaaptrait die Hop zelf implementeert) en
-  `Conn` twee keer (server en client). Open: `blkdev::Pace` en `dvfs::Host`
-  als klok-en-slaap, en de klokparameter heet nog `clock` of `now` per
-  driver. H.
-- **Codec-types**: applib gebruikt die van `abi::hopabi::codec` (de
-  eventsoort is `abi::hopabi::codec::Kind`, de `EVENT_`-constanten zijn
-  weg); `driver/codec` houdt zijn eigen contract. H.
-- **Het glas** en het invoercontract (JSON-regels, poort 7879,
-  `FB_*`-sleutels, de pixelregel) staan één keer, in `abi::glass`; fbgrant,
-  usbin, `driver_fb` en `applib::fb` gebruiken hem. H.
-- De kleine botsingen zijn weg: `MAX_CHUNK` staat niet meer in abi
-  (applib's is `MAX_IO_CHUNK`, 1 MiB), de ringsoort heet `RING_LOG`, de
-  traits heten `CacheMaint` en `GlassConsole`, en de temperatuur van een
-  board heet overal `temp_milli_c`. H.
-
-### 8.3 Het contract buiten abi
-
-Opgelost op 04-10 (c6e0bf8).
-
-- **De draadvorm van de system-API staat één keer**, in abi: de kern leest
-  en schrijft de kop met de abi-encoder en decodeert calls met
-  `abi::hopabi::decode_req` (`Call` en `put_resp_head` zijn weg), en
-  `applib/src/sys.rs` codeert niets meer zelf (`encode_req_head`). H.
-- **`abi` draagt ook kern-interne dingen**: `sha256`, `checksum` en
-  `FlowState` hebben geen app-gebruiker. Bewust, en zo in de moduledoc. H.
-
-### 8.4 Het Board-contract is grotendeels impliciet
-
-Opgelost op 04-10 (a0eaeb0, "Het Board-contract expliciet").
-
-- Het contract is expliciet: `Board: Sync + Watchdog + Thermal +
-  ClockKnob`, met `probe_disk` en type `Disk`, `this_core`, `os_core`,
-  `os_bell`, `kick_self`, `config`, `bootargs`, `boot_param`, de
-  flip-haken en constanten als `FLAVOR`, `PSCI` en `HOP_MEM` (§5.4).
-  Alle tien borden implementeren de vier traits. H.
-- Het **`cfg`-bos in hopos** is weg uit `watchdog.rs`, `telemetry.rs`,
-  `bench.rs`, `net.rs`, `cage.rs`, `kooi.rs` en `slots.rs`; in `flip.rs`
-  staan er nog twee voor de UEFI-borden, de rest per architectuur, en
-  elk board levert zijn `BLACK_BOX`. Wat blijft is `cfg` op de
-  architectuur (riscv64) en op features (`vhe`, `gui`). H.
-- **O6N en Altra** zijn `On<Cix>` en `On<Ampere>` op
-  `board_uefi::On<P: Platform>`: de delegatie, de `Deref` naar `Uefi` en de
-  dubbele `probe_disk` zijn weg. H.
-- **De DW-WDT** is één driver (`driver/dwwdt`); de Radxa houdt zijn
-  klokpoorten, de LicheeRV zijn RTC-routing. Open: de andere
-  watchdog-drivers staan nog in board/ (`board/*/src/watchdog.rs`,
-  `wdt.rs`). H.
-- De O6N-governor is gelijk aan de rest: de boot-flank synchroon vóór het
-  net (`HOPOS_CLOCK_EDGE`), de klok vol vóór een flip-sprong. H.
-
-### 8.5 Interrupts
-
-Opgelost op 04-10 (8e8cea4, "Interrupts via één Controller").
-
-- **gicv3 implementeert `cpu::irq::Controller`**, net als gicv2, aic en de
-  PLIC, en elk board gebruikt de `Dispatcher`: de eigen claim/eoi-lussen
-  van qemuvirt, rk3566, uefi, licheerv en qemuvirt-riscv zijn weg, en
-  `STRAY_LIMIT` geldt overal. De lijntabel van uefi is weg (LPI's via de
-  ITS, de rest via de GIC, in een kleine `Irqchip`-wrapper). H.
-- De distributor staat één keer, als `driver_gicv3::dist`; gicv2 gebruikt
-  hem. H.
-- Dood en weg: `riscv::trap::IRQ_FLAG`, `take_irq`, `irq::run`, `report`
-  en `wait`. H.
-
-### 8.6 Drivers: hetzelfde skelet met de hand
-
-Grotendeels opgelost op 04-10 (67e5a3a, "De drivers").
-
-- **Het NIC-skelet**: `netdev::IrqAck` en `AckSlot` (igb, rtl8126, tg3 en
-  stmmac implementeren de trait; de `static NIC_ACK` van altra, o6n,
-  apple, rk3566 en licheerv is een `AckSlot`). Bewust niet samengevoegd:
-  de DMA-indeling en de RX-kopie per chip. H.
-- **Link en PHY**: open; `mdio::wait_link` is alleen een voorstel (quirks
-  per chip). M.
-- **virtionet en virtioblk** delen via virtiopci `negotiate`,
-  `driver_ok`, `publish`, `IrqAck` en de opzetfouten. H.
-- **brcmpcie implementeert `driver_pcie::Config`**; rpi5 gebruikt `probe`,
-  `msix` en `msix_table_addr`. H.
-- **rkrng en rng200** gebruiken `dev::Mmio` in plaats van hun eigen
-  `Regs`/`Mmio`. H.
-- **Wachten op de klok** in brcmpcie, de ITS, de virtio-reset en de MDIO
-  van genet. Open: de MDIO van gem (`MDIO_POLLS`) en de redistributor-wek
-  van gicv3 (`WAKER_POLLS`) tellen nog. H.
-- **De tellers** gaan via `netdev::Stats` en `Device::stats` naar de tik
-  (`nic(bad= full= bells=)`); virtioblk meldt `commands=` en
-  `slowest_us=` in `HOPOS_DISK_STATS`. H.
-- **Eén bump-allocator**, `dev::Bump`, voor virtionet, xhci, rtkit en
-  `pcie::MmioWindow`. H.
-- **Eén consolebeleid**, `dev::Stall` (herstellen), voor pl011, ns16550 en
-  de M4. H.
-- **Het rearm-moment** ligt vast: de lijn gaat weer open in `receive` als
-  die `None` geeft. H.
-- De PCCT staat in `fw::acpi::pcct_subspace`, de AML van de O6N-klok in
-  `fw::aml::cpc`. H.
-- Niet alles onder `driver/` is een driver: `codec` is een contract (zoals
-  `netdev`, `blkdev` in de root), `dvfs` beleid. Andersom zijn `gui/rkscan`
-  en `media/mve` wel drivers. Smaak.
-
-### 8.7 arm64 en riscv naast elkaar
-
-- `ArmSleeper::resident` en `RvSleeper::resident` zijn bijna kopieën, het
-  `sleep`-skelet ook. Het fault-rapport van de OS-core (`settle`) ook, met
-  kleine semantische verschillen (kick in `settle` alleen op arm). H.
-- De uit-stub voor de koude flip twee keer met een andere signatuur. H.
-- riscv heeft een eigen FNV (`hopos/src/cage_riscv.rs:443`) naast
-  `abi::checksum::Fnv64`. H.
-- De kooi bouwen: op arm in `cpu::el2::stage2`, op riscv in
-  `hopos/src/cage_riscv.rs` en nog een keer in de zelftest van
-  qemuvirt-riscv. H.
-- `cpu::el2` bevat arch-neutrale delen die riscv gebruikt (roster, de
-  rotatieregel, `OS_STATS`, `chain`). "el2" is daar een misnomer. H.
-
-### 8.8 arm64 assembly
-
-- Het EL2-regime voor bewoners staat in de switcher én in
-  `oscore::arch::prepare`, met dezelfde letterlijke waarden; de
-  EL1-restore (19 woorden) ook. H.
-- "MMU en caches uit" op vijf plekken; drie boot-stubs (cpu, uefi, apple)
-  met elk eigen MAIR/TCR/SCTLR, en de nVHE-tak van uefi met letterlijke
-  waarden die ook in `el2.rs` en `boot.rs` staan. H. Deels moet het blob
-  blijven.
-- Eén flip-ingang sinds 01-11 (O6): x0 = de feitenpagina op elk
-  arm64-board (`docs/flip.md`). Gedaan.
-
-### 8.9 Config en firmware-feiten
-
-Nagelopen op 04-10; wat dubbel was, is één keer.
-
-- **"Eerst de bootargs, dan het bestand, de laatste wint"** staat één keer:
-  `fw::bootcfg::layered` en `param`. `Board::boot_param` gebruikt hem,
-  `kern::nodecfg::NodeCfg` ook (drie lagen: de bank van QEMU, de bootargs,
-  het bestand); `cfgwin::param` en `nodecfg::text` zijn weg.
-- **Eén weg naar een sleutel**: `Board::config`, `Board::bootargs` en
-  `Board::boot_param`, voor de kern én het board zelf. Weg: de vrije
-  `boot_param` van de Pi's, de Radxa en de LicheeRV, `cfg_text` en
-  `bootargs` van de Radxa, de eigen lezers in de UEFI-stub en op Apple,
-  en `bench::bootparam`/`cfg_text` (die bij elke aanroep een `String`
-  bouwde). Apple las `hopos.cages` uit 0xF000 en niet uit het venster; nu
-  via het contract. `NodeCfg` wordt één keer gemaakt (main.rs) en gaat als
-  waarde naar de slots.
-- **Eén bewaarde DTB per boot**: `board::dtb::Dtb` (vinden, wegen, bewaren)
-  voor virt, riscv-virt en de Pi's; de Radxa bewaart zijn heap-kopie erin,
-  en `board::dtb::Kept` vervangt zijn `copied`/`publish`.
-- **Het config-venster** blijft op drie plekken, met elk een eigen taak:
-  `board/src/cfgwin.rs` leest het in de kern, `image/hopcfg.py` vult het bij
-  het bouwen (ook `image/apple/load.py` en `tools/qemu-test.sh` gebruiken
-  hem), `hop image` schrijft een kaart of stick van een operator.
-  `hopcfg.py` vervangen door `hop image` vraagt een gebouwde hop-CLI op de
-  bouwmachine bij elk image-script en elke QEMU-toets, een afhankelijkheid
-  tussen de repo's buiten de tags om, en `hop image` kent geen lagen.
-- **Geen gedeeld feitentype, bewust**: het gedeelde type van een
-  framebuffer is `driver_fb::Desc` (elk board zet zijn bron erin om);
-  `fdt::Fb` en `xnuboot::Fb` zijn de lezingen van twee formaten, en die van
-  xnuboot komt alleen in een bootregel. De GIC uit de MADT (versie, alle
-  GICR-bereiken) is een ander feit dan `fdt::GicV3`.
-
-### 8.10 Verzoek en antwoord zonder bouwsteen
-
-Opgelost op 04-10 (110b945): `sync::Oneshot<T>` (het nieuwste antwoord
-wint) met `oneshot::call` (legen, zenden, wachten). `slots::Reply` draagt
-er twee, `switch::Ack` en `NatReply` zijn aliassen, en de helpers
-`slots::call`, `rpc::call`, `rpc::freeze`, `rpc::kern_read` en
-`deviceabi::call` gaan erdoorheen; `sync::Doors` leunt erop (zie 8.12).
-Open: de `done[i]` van store is nog een `Signal` per plek. H.
-
-### 8.11 Twee paden waar één bedoeld is
-
-Opgelost op 04-10 (110b945, "Oneshot en één pad"), op de DRBG's na.
-
-- **blkdev** kent alleen tickets (`start_tag`, `poll_tag`, `reap`), en
-  `Queue` is de enige voorkant: `Paced`, `InFlight`, `start`/`poll_done`
-  en het single-pad van nvme zijn weg, en de meetbank meet door de
-  `Queue`. Het GPT-leespad van nvme blijft (de probe heeft het
-  NVMe-foutdetail nodig). H.
-- **hopfs** heeft één I/O-pad: `Fs::read_at` en verwanten zijn weg, de
-  tests en de meetbank gebruiken `hopfs::path`. H.
-- **Logregels van een app** gaan via de outbox; `LOGNET` is weg, en
-  `Kind::Log` over de system-API blijft voor de Go-SDK. H.
-- **Hop's poorten** 8080 en 9080 staan in zijn `StartSpec` en gaan zoals
-  die van een jobspec via `Cage::publish` (tcp en udp), `Resident.ports`,
-  de flip en `republish`; de twee lussen rond `net::publish` zijn weg. H.
-- **Switch-beheer**: de lifecycle roept bij elke stop `Cage::detach`; de
-  FIXME is weg. H.
+- **`abi` draagt ook kern-interne dingen** (`sha256`, `checksum`,
+  `FlowState`) zonder app-gebruiker: bewust, zo in de moduledoc.
 - **Twee DRBG's** (Hash-DRBG in de kern, ChaCha20 in applib) en twee
-  jitter-oogsters. Bewust gescheiden; wel twee keer review. Laag.
-- De `memcpy`/`memcmp`/`bcmp`-shims zijn één macro, `dev::mem_symbols!`,
-  voor applib en hopos. H.
-
-### 8.12 Pollen waar een gebeurtenis hoort
-
-Nagelopen op 04-10; wat hieronder als gedaan staat, wacht nu op een bel.
-
-- **De acceptor van welcome, bench en vitals** en de pool van de
-  system-API in de kern zijn één bouwsteen: `sync::Doors` (per werker een
-  deur met een bel, en een bel voor de acceptor die een werker luidt als
-  hij vrijkomt). Met alle werkers bezet wacht `Doors::place` op die bel,
-  niet op de klok; de kern weigert nog steeds meteen (`Doors::hand`).
-  Welcome en vitals serveren sinds 06-11 via `applibhttp`, dat dezelfde
-  `Doors` gebruikt plus een park voor stille keep-alive-verbindingen.
-- **decode** vraagt de codec met een wachtende poll: `OP_CODEC_POLL` met
-  `n` = de wacht in ms (de kern klemt op een seconde). De kern houdt het
-  antwoord tot het eerste event en pompt de engine zelf elke milliseconde;
-  de app slaapt op het antwoord. Open: de VPU-interrupt (intid 358 op de
-  O6N) als bel in plaats van die pomp, en dat vraagt ijzer. V.
-- De committer wacht op de bel van de servicer-tabel
-  (`Servicers::changed`) en op `COMMIT_EVERY`; `flip::restore_nat` wacht
-  op de adoptie (`ADOPTED` is een `Stop`); het slot van een start kiest de
-  lifecycle in de claim zelf.
-- **Een stille secundaire core** slaapt in WFE tot zijn eigen deadline: de
-  vlaggen (stop, delen, yield) ziet hij na elke WFE. In de yield (QEMU,
-  Apple, een gedeelde core) blijft de vangrail van 10 ms, want daar maakt
-  alleen zijn wektijd of een HVC #4 van een sibling een context due, niet
-  de kick van de kern bij een stop of de SEV van een waker. Open: de kern
-  zet bij een stop de wek-latch van de hele keten; dan kan de vangrail ook
-  in de yield weg. `CTRL_WAKES` telt de rondes van alle cores.
-
-### 8.13 Apps
-
-Opgelost op 04-10 (249963d, "De apps"), op de keuzes na.
-
-- `bounded::Text<N>` is de `fmt::Write` op een vaste buffer (afgekapt op
-  een hele UTF-8-letter) voor bench, vitals, display en usbin; welcome en
-  vitals delen `applib::text::Room`. H.
-- `applib::app::port_of` één keer, `TcpStream::read_exact` naast
-  `write_all`, `applib::park()` voor het blijven staan,
-  `applib::text::json_str`. H.
-- De burn-werklast en het idle-percentage één keer (`applib::burn`,
-  `applib::clock::idle_pct`). H.
-- syncprobe (57 regels) kan een rol in appspike worden; replica gebruikt
-  hem, dus dat kost afstemming. Keuze, een voorstel voor Derek.
-- cloudflared-lean (Rust, 5,4k, sinds 19-10 in de Hop-repo) naast
-  go/cloudflared (upstream-CLI, de Go-SDK, en ABI 1 die vast moet
-  blijven). Keuze.
-- `sys::Client::device_command` en `Net::resolve_via` hadden geen
-  gebruiker en zijn weg. H.
-- Stulp heeft een eigen kopie van applib die 1693 diff-regels afwijkt (de
-  stand van 04-10). Voorstel: de overlay laten vallen en een tag vanaf
-  3.0.9 pinnen. H.
-
-### 8.14 Scripts
-
-Grotendeels opgelost op 04-10 (d4d8700, "De scripts").
-
-- **De QEMU-tests** staan op `tools/lib.sh` (opruimen, poorten, strip,
-  artifact-server, hop-build, wachtlus, POST, rapport, en `qemu_virt`,
-  `qemu_edk2` en `qemu_rv` één keer); `qemu-riscv-test-hop.sh` roept
-  `qemu-test-hop.sh` met `HOP_ARCH=riscv64`. De ringen gingen van 5122 naar
-  3734 regels. H.
-- **De image-scripts**: `image/raspi.sh` voor de Pi 4 en 5,
-  `image/elf.py` als de ene ELF-lezer met de RELATIVE-toets, `pick_app`
-  en `need_objcopy` één keer, en `mkcard -verify` leest elke kaart en
-  stick terug (de terugleesproef van de Radxa is weg). H.
-- Inbakken heet overal `HOPOS_EMBED`. H.
-- **Lijsten**: de apps één keer als `APPS` en `APPS_RISCV64` in
-  `tools/lib.sh` (gate, release, de notes en jobs/README lezen die),
-  `STAGE_MAX` één keer. Open: de koude linkadressen uit een
-  linkersymbool (raakt het flip-pad), en de drie node-configs. H.
-- De runner is `tools/qemu-all.sh`: alle ringen na elkaar, per ring groen
-  of ROOD met duur en laatste regel, en één eindregel. H.
-
-### 8.15 Docs
-
-Opgelost op 04-10 (f1917f0), op wat als open staat na.
-
-- Bouwen per board staat op één plek, de tests in één tabel in
-  `docs/README.md` (met de twee riscv-toetsen), en de root-README noemt
-  alle mappen en boards. H.
-- `docs/boards.md` heet ook config ("de config van elke node, en de
-  UEFI-machines"). H.
-- Bijgewerkt: de media-config in v3-vorm, cloudflared-lean naar de
-  Rust-ELF, `go/cloudflared/README.md` (gVisor alleen als toets dat het
-  er niet in zit), `image/apple/console.py`, en het commentaar in
-  `hopos/src/main.rs` over de heap. Open: `docs/measurements.md` zegt nog
-  "Zero 3W" (de kop van de meting van 04-10). H.
-- `heap.md`, `stacktask.md`, `storage-sync.md`, deze omschrijving en de
-  reviews zijn gelinkt vanuit `docs/README.md`; de reviews zonder
-  regelnummers. H.
-- De executor zet nog elke taak in een box, maar een taak die geen plaats
-  krijgt, is luid: `Stats::dropped` en `HOPOS_TASK_DROPPED` op de tik.
-  (21-11: `spawn` neemt zijn plaats zelf en geeft `SpawnError::TooMany`
-  bij een volle tabel; de tabel groeit in blokken van 64 tot 512.) Open: de handboekregel "statische taken" zelf (in `rustdoc/README.md`,
-  buiten deze repo). H.
-
-### 8.16 Dood of zonder gebruiker
-
-Opgelost op 04-10 (f1917f0, en `irq::run`/`report`/`wait` in 8e8cea4):
-het veld `Handoff.agent` is weg (het woord blijft in het blob, lengte 0,
-`HAND_VERSION` 6), net als `CommitWhy::Flip`, `FsActor::peak` en
-`::generation`, de vrije functie `codecabi::serve`, de riscv-`jitter`,
-`board/licheerv/src/lottery.rs` en de feature `window-b000`.
-`FsActor::handle` en de andere test-ingangen staan alleen nog onder
-`cfg(test)`. De `sync::Stop` die nooit afging (pomp, switch, host-taak,
-flow-expiry) is weg; `Stop` zelf is de stopbel van een app geworden
-(`App::stop`, §4.4) en de bel van de adoptie (`flip::ADOPTED`). H.
+  jitter-oogsters: bewust gescheiden, wel twee keer review.
+- **syncprobe** kan een rol in appspike worden; replica gebruikt hem, dus
+  dat kost afstemming.
+- **cloudflared-lean** (Rust, in de Hop-repo) naast `go/cloudflared` (de
+  upstream-CLI, de Go-SDK, en ABI 1 die vast moet blijven).

@@ -190,32 +190,22 @@ pub struct Rungs {
     pub n: usize,
 }
 
-/// De top van een cluster (index in de tabel): de hoogste stand waar 1%
-/// meer klok hooguit 2% meer vermogen kost. Dynamisch vermogen is f maal
-/// V kwadraat, dus de elasticiteit van een stap is 1 + 2 (dV/V) / (df/f).
-/// Op de M6 (ADT, 30-11): P 3696 MHz (885 mV; de stap naar 3924 kost 2,1%
-/// per procent), E zijn hoogste stand 2940 (de hele E-tabel ligt eronder).
-/// Zonder spanningen (een tabel met nullen) de hoogste stand.
-#[must_use]
-pub fn knee(mhz: &[u32], mv: &[u32]) -> usize {
-    let n = mhz.len().min(mv.len());
-    for i in 1..n {
-        let (Some(&f0), Some(&f1), Some(&v0), Some(&v1)) =
-            (mhz.get(i - 1), mhz.get(i), mv.get(i - 1), mv.get(i))
-        else {
-            break;
-        };
-        if f0 == 0 || v0 == 0 || f1 <= f0 {
-            continue;
-        }
-        // 1000 * (1 + 2 dV/V / (df/f)) > 2000, in gehele getallen.
-        let df = u64::from(f1 - f0) * 1000 / u64::from(f0);
-        let dv = u64::from(v1.saturating_sub(v0)) * 1000 / u64::from(v0);
-        if df > 0 && 1000 + 2000 * dv / df > 2000 {
-            return i - 1;
-        }
-    }
-    n.saturating_sub(1)
+/// De top van de P-cluster als hij niet is ingesteld: de stand die het
+/// dichtst bij zoveel procent van zijn maximum ligt. Op de M6 is dat 3696
+/// van 4788 MHz, op de M4 3300 van 4464; beide vóór het steile stuk van
+/// hun spanningstabel (de M6: daarna 110-380 mV per GHz; de M4 stapt bij
+/// 4416 van 980 naar 1130 mV). Een regel op de helling van één stap koos
+/// op de M4 2616, omdat zijn tabel grillig loopt (30-11).
+pub const P_TOP_PCT: u32 = 75;
+
+/// De index in `mhz` die het dichtst bij `want` MHz ligt, hoogstens `upto`.
+fn nearest(mhz: &[u32], want: u64, upto: usize) -> usize {
+    (0..=upto.min(mhz.len().saturating_sub(1)))
+        .min_by_key(|&i| {
+            mhz.get(i)
+                .map_or(u64::MAX, |&f| u64::from(f).abs_diff(want))
+        })
+        .unwrap_or(0)
 }
 
 /// De treden: trede 0 de laagste stand van elke cluster, dan per procent uit
@@ -224,21 +214,22 @@ pub fn knee(mhz: &[u32], mv: &[u32]) -> usize {
 /// ligt (`hopos.mhz`, `hopos.steps.top`). Twee gelijke treden na elkaar
 /// worden één.
 #[must_use]
-pub fn rungs(
-    mhz: [&[u32]; 2],
-    mv: [&[u32]; 2],
-    first: u64,
-    top_mhz: Option<u32>,
-    pcts: &[u32],
-) -> Rungs {
+pub fn rungs(mhz: [&[u32]; 2], first: u64, top_mhz: Option<u32>, pcts: &[u32]) -> Rungs {
     let mut r = Rungs {
         at: [[(0, 0); 2]; MAX_RUNGS],
         n: 0,
     };
     let mut tops = [0usize; 2];
     for (c, t) in tops.iter_mut().enumerate() {
-        let (m, v) = (mhz[c], mv[c]);
-        let mut k = knee(m, v);
+        let m = mhz[c];
+        let last = m.len().saturating_sub(1);
+        let max = u64::from(m.get(last).copied().unwrap_or(0));
+        // E: zijn maximum; P: zoveel procent van het zijne.
+        let mut k = if c == 0 {
+            last
+        } else {
+            nearest(m, max * u64::from(P_TOP_PCT) / 100, last)
+        };
         if let Some(cap) = top_mhz {
             while k > 0 && m.get(k).is_some_and(|&f| f > cap) {
                 k -= 1;
@@ -266,9 +257,7 @@ pub fn rungs(
             let m = mhz[c];
             let top = m.get(tops[c]).copied().unwrap_or(0);
             let want = u64::from(top) * u64::from(pct.min(100)) / 100;
-            let i = (0..=tops[c])
-                .min_by_key(|&i| m.get(i).map_or(u64::MAX, |&f| u64::from(f).abs_diff(want)))
-                .unwrap_or(0);
+            let i = nearest(m, want, tops[c]);
             *slot = (ps(i), m.get(i).copied().unwrap_or(0));
         }
         push(rung);
@@ -320,6 +309,18 @@ fn switch(base: Pa, ps: u64, verify_ns: u64) -> bool {
             let r = dev::read64(a);
             r & PS_BUSY == 0 && r & PS1 == ps
         })
+}
+
+/// Een tabel als `912@600 1080@620 ...`.
+struct Table<'a>(&'a [u32], &'a [u32]);
+
+impl fmt::Display for Table<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, (m, v)) in self.0.iter().zip(self.1).enumerate() {
+            write!(f, "{}{m}@{v}", if i == 0 { "" } else { " " })?;
+        }
+        Ok(())
+    }
 }
 
 /// De knop voor de regel `HOPOS_CLOCK_UP`.
@@ -403,8 +404,8 @@ fn table(raw: &[u8], out: &mut [u32; MAX_STATES], mv: &mut [u32; MAX_STATES]) ->
 }
 
 /// De ladder uit de config: `hopos.steps` (procent van de top, standaard
-/// 67,85,100; `off` = twee standen), `hopos.steps.top` (`knee`, `max` of
-/// MHz), `hopos.steps.target` (70), `hopos.steps.up` (10 s),
+/// 67,85,100; `off` = twee standen), `hopos.steps.top` (`max` of MHz; leeg
+/// = [`P_TOP_PCT`]), `hopos.steps.target` (70), `hopos.steps.up` (10 s),
 /// `hopos.steps.down` (60 s), `hopos.steps.idle` (600 s, `off`).
 pub(crate) struct Config<'a> {
     pub(crate) param: &'a dyn Fn(&'static str) -> &'static str,
@@ -541,12 +542,17 @@ pub(crate) fn knob(
         mv[0].get(..n[0]).unwrap_or_default(),
         mv[1].get(..n[1]).unwrap_or_default(),
     ];
+    for (c, name) in NAMES.iter().enumerate() {
+        let (Some(fm), Some(vm)) = (m.get(c), v.get(c)) else {
+            continue;
+        };
+        cpu::println!("cpufreq: {name} table MHz@mV {}", Table(fm, vm));
+    }
     let mut pcts = [0u32; MAX_RUNGS];
     let ladder = cfg.pcts(&mut pcts).map(|k| {
         let max = m[1].iter().copied().max().unwrap_or(0);
         let r = rungs(
             m,
-            v,
             chip.dvfs.first,
             cfg.top(cap_mhz, max),
             pcts.get(..k).unwrap_or_default(),
@@ -641,36 +647,35 @@ mod tests {
 
     /// De M6 (ADT 29-11): MHz en mV per stand, E en P.
     const M6_E: [u32; 7] = [972, 1152, 1584, 1980, 2304, 2640, 2940];
-    const M6_EV: [u32; 7] = [615, 640, 665, 695, 740, 785, 805];
     const M6_P: [u32; 20] = [
         1440, 1728, 2040, 2340, 2640, 2940, 3216, 3468, 3696, 3924, 4092, 4272, 4416, 4476, 4512,
         4536, 4584, 4644, 4692, 4788,
     ];
-    const M6_PV: [u32; 20] = [
-        730, 755, 780, 790, 810, 830, 845, 860, 885, 915, 945, 985, 1040, 1040, 1040, 1040, 1040,
-        1040, 1080, 1080,
-    ];
-
-    #[test]
-    fn the_knee_of_the_m6() {
-        // P: 3696 -> 3924 kost 2,1% vermogen per procent klok; E heeft geen
-        // knik.
-        assert_eq!(M6_P[knee(&M6_P, &M6_PV)], 3696);
-        assert_eq!(M6_E[knee(&M6_E, &M6_EV)], 2940);
-        // Zonder spanningen de hoogste stand.
-        assert_eq!(knee(&M6_P, &[0; 20]), 19);
-    }
 
     #[test]
     fn the_default_ladder_of_the_m6() {
-        let r = rungs([&M6_E, &M6_P], [&M6_EV, &M6_PV], 2, None, &[67, 85, 100]);
+        let r = rungs([&M6_E, &M6_P], 2, None, &[67, 85, 100]);
         let mhz: Vec<[u32; 2]> = r.at[..r.n].iter().map(|x| [x[0].1, x[1].1]).collect();
         // Stil, dan 67, 85 en 100% van de top (E 2940, P 3696).
         assert_eq!(mhz, [[972, 1440], [1980, 2340], [2640, 3216], [2940, 3696]]);
         // De p-states beginnen op de M6 bij 2.
         assert_eq!(r.at[0], [(2, 972), (2, 1440)]);
         // Met hopos.mhz=3468 ligt de top lager.
-        let c = rungs([&M6_E, &M6_P], [&M6_EV, &M6_PV], 2, Some(3468), &[100]);
+        let c = rungs([&M6_E, &M6_P], 2, Some(3468), &[100]);
         assert_eq!(c.at[1][1].1, 3468);
+    }
+
+    #[test]
+    fn the_default_ladder_of_the_m4() {
+        // De M4 (ADT 30-11): de knik-regel koos hier 2616; 75% van 4464 is
+        // 3300.
+        let e = [900, 1080, 1476, 1860, 2172, 2496, 2808, 2892];
+        let p = [
+            912, 1260, 1512, 1800, 2088, 2352, 2616, 2868, 3096, 3300, 3468, 3624, 3756, 3876,
+            3936, 3984, 4044, 4104, 4416, 4464,
+        ];
+        let r = rungs([&e, &p], 1, None, &[67, 85, 100]);
+        let mhz: Vec<[u32; 2]> = r.at[..r.n].iter().map(|x| [x[0].1, x[1].1]).collect();
+        assert_eq!(mhz, [[900, 912], [1860, 2088], [2496, 2868], [2892, 3300]]);
     }
 }

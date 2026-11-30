@@ -411,6 +411,19 @@ procedure).
   0xF000 op de M4, bootargs). `kern/src/nodecfg.rs` maakt er de env van Hop
   van.
 
+De klok (`driver/dvfs`, `hopos/src/telemetry.rs`): zonder meer twee standen,
+stil en vol, op het oordeel van 50 ms. Een knop met treden (Apple,
+`board/apple/src/clock.rs`) krijgt de ladder: de basistrede is goed genoeg
+voor requests (de eerste request draait toch op de klok van vóór de last),
+hoger alleen bij aanhoudend werk, één trede per keer. Werk is bezige tijd
+van de drukste core maal de klok van de trede, gemiddeld over 10 s omhoog
+(boven 70%) en 60 s omlaag; dat verandert niet met de klok, dus de ladder
+pendelt niet. Stil na 10 minuten zonder werk, bij het eerste werk meteen de
+basis; vanaf 90 C hooguit de basis. De fan (Apple) volgt `hopos.fan.target`:
+het minimum tot target - 10, 100% bij min(target + 15, 85). Gemeten op de M6
+(30-11): in rust 3,1 W, 10 cores vol 9,4 W en 47 C; de M4 7,2 W en 57 C met
+de fan op 26%.
+
 ### 4.11 Wat pollt en waarom
 
 De kern wacht op een bel (R1 van docs/sequence-hopos.md §13.1): de NIC, de

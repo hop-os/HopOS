@@ -350,9 +350,17 @@ Drie lessen die op ijzer kosten:
   over tcp/5556 (`image/apple/debugflip.py --net IP`); daarmee ging de hele
   bring-up zonder Recovery. `image/apple/console-watch.sh` leest de kabel.
 
-Open: de temperatuur (`hopos.smc=1` meet bij een koude boot, 33 C op 29-11;
-op een flip kost het gesprek te veel tijd, en in de tik zit nog geen
-thermometer), en daarmee een plafond voor de klok onder volle last.
+Klok, temperatuur en fan (30-11, M4 en M6): de SMC is een blijvend gesprek
+dat 15 s na de start opent (dan staat het net, ook na een flip) en vóór een
+flip stil wordt gezet (`Board::flip_quiesce`); de thermometer leest de
+CPU-die-sensoren uit aurora's lijst per machine (`chip.die_keys`) en elke
+10 s het systeemvermogen (`PSTR`). De fan volgt `hopos.fan.target` (60);
+`F0md` op de M6, `F0Md` op de M4, de unlock `Ftst`. De klokladder: stil
+plus 67, 85 en 100% van de top (P: de stand bij 75% van zijn maximum, E:
+zijn maximum), de M6 1440/972, 2340/1980, 3216/2640, 3696/2940, de M4
+912/900, 2088/1860, 2868/2496, 3300/2892 (P/E MHz). Gemeten (PSTR): de M6
+in rust 3,1 W, op stil 3,0 W; 10 cores vol 9,4 W, 47 C met de fan op zijn
+minimum (en 45 C met de fan van de firmware, die nooit opschaalt).
 
 ## Op ijzer gezien op M1 (03-10)
 

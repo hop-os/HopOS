@@ -337,8 +337,10 @@ fn the_task_cools_down_reports_and_wakes_on_load() {
         log: std::cell::RefCell::default(),
     };
     let mut knob = Knob2::default();
+    // De boot-flank zet de aanroeper (hopos/src/telemetry.rs).
+    let booted = knob.full();
     {
-        let mut fut = core::pin::pin!(run(&mut knob, Hold::Auto, &mut host));
+        let mut fut = core::pin::pin!(run_after_boot(&mut knob, Hold::Auto, &mut host, booted));
         // 55 s aan samples: 30 s stil (zakken), vanaf 40 s last (opklokken),
         // en de meetregel van 50 s.
         for _ in 0..5_500 {
@@ -346,7 +348,6 @@ fn the_task_cools_down_reports_and_wakes_on_load() {
         }
     }
     let log = host.log.borrow();
-    assert!(log[0].contains("-> 2600 MHz (full, boot)"), "{}", log[0]);
     assert!(
         log.iter()
             .any(|l| l.contains("-> 800 MHz (quiet, idle 30s)"))

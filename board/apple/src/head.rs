@@ -43,10 +43,9 @@ use dev::Pa;
 pub(crate) static FIRMWARE_X0: AtomicU64 = AtomicU64::new(0);
 
 /// De dockchannel-basis voor de eerste regel vóór alles, uit de
-/// chip-tabel (de t8132: `aapl,dock-channels`, ADT reg + arm-io-range,
-/// GEMETEN 28-08; een andere chip: `HOPOS_APPLE_DOCK` bij het bouwen). Een
-/// foutmelder die van een boom afhangt, zwijgt juist wanneer het misgaat
-/// (Go `cpuinit.s`, `DOCK_FALLBACK`). 0 = onbekend: dan geen eerste regel.
+/// chip-tabel (ADT reg + arm-io-range). Een foutmelder die van een boom
+/// afhangt, zwijgt juist wanneer het misgaat (Go `cpuinit.s`,
+/// `DOCK_FALLBACK`).
 pub(crate) const DOCK_FALLBACK: u64 = crate::chip::CHIP.dock;
 
 /// Wat de assembly na de BSS en de stack aanroept, met de MMU nog uit: de

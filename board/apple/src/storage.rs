@@ -26,14 +26,10 @@
 //! completion van de NVMe en de ontvangst van de mailbox van de
 //! coprocessor (die wacht op een bevestiging vóór hij verder DMA doet),
 //! allebei op de AIC, allebei vastgehouden tot de driver ze bediende
-//! (`cpu::irq::enable_held`). ONGETOETST op ijzer.
+//! (`cpu::irq::enable_held`).
 //!
-//! De thermometer is de SMC ([`temp_milli_c`]). Welke sleutel de
-//! temperatuur draagt, staat nergens en verschilt per machine; eerst de
-//! namen van deze generatie, anders de warmste `T`-sleutel. Alleen met
-//! `hopos.smc=1`: het INITIALIZE-antwoord met het shmem-adres kwam onder de
-//! Go-kern nooit (31-08), dus dit is bring-up-hygiëne, één wijziging per
-//! installatie.
+//! De thermometer is de SMC ([`thermo`]): het heetste van de die-sensoren
+//! uit `chip.rs` (aurora's lijst per machine), plus de fan op temperatuur.
 
 use crate::{BLK_DMA, fwinfo, pmgr};
 use board::Error;
@@ -388,17 +384,17 @@ const POWER_EVERY: u32 = 10;
 
 /// De temperatuur van de CPU-die in milligraden, elke tik ([`board::Thermal`]):
 /// het heetste van de `Te*`/`Tp*`-sensoren via een blijvend SMC-gesprek. Bij
-/// het openen zet hij de fan op `fan_pct` procent als dat gevraagd is. 0 =
-/// geen meting (nog niet open, uit, of `hopos.smc` niet aan).
-pub(crate) fn thermo(fan: Fan) -> i32 {
+/// de fan op temperatuur als er een `target` (°C) is. 0 = geen meting (nog
+/// niet open, of uit).
+pub(crate) fn thermo(target: Option<i32>) -> i32 {
     let mut t = THERMO.borrow_mut();
     if let Thermo::Waiting(n) = &mut *t {
         *n += 1;
         if *n < THERMO_AFTER {
             return 0;
         }
-        *t = match open_thermo(fan) {
-            Some((smc, die)) => Thermo::Open(smc, die, 0, FanNow::new(fan)),
+        *t = match open_thermo() {
+            Some((smc, die)) => Thermo::Open(smc, die, 0, FanNow::new(target)),
             None => Thermo::Off,
         };
     }
@@ -456,17 +452,11 @@ pub(crate) struct FanNow {
 }
 
 impl FanNow {
-    fn new(fan: Fan) -> Self {
+    fn new(target: Option<i32>) -> Self {
         Self {
-            target: match fan {
-                Fan::Target(t) => Some(t),
-                _ => None,
-            },
+            target,
             avg_mc: 0,
-            pct: match fan {
-                Fan::Fixed(p) => Some(p),
-                _ => None,
-            },
+            pct: None,
             moving: false,
         }
     }
@@ -479,7 +469,7 @@ impl FanNow {
         } else {
             (self.avg_mc * 9 + mc) / 10
         };
-        let want = Fan::curve(t, self.avg_mc);
+        let want = curve(t, self.avg_mc);
         let Some(now) = self.pct else {
             return Some(want);
         };
@@ -509,90 +499,24 @@ impl FanNow {
     }
 }
 
-#[cfg(test)]
-mod fan_tests {
-    use super::*;
-
-    #[test]
-    fn the_curve_from_one_target() {
-        // Target 60: tot 50 het minimum, 100% bij 75, daartussen lineair.
-        assert_eq!(Fan::curve(60, 45_000), 0);
-        assert_eq!(Fan::curve(60, 50_000), 0);
-        assert_eq!(Fan::curve(60, 60_000), 40);
-        assert_eq!(Fan::curve(60, 75_000), 100);
-        // Een hoge target eindigt toch bij 85 C.
-        assert_eq!(Fan::curve(80, 85_000), 100);
-        assert_eq!(Fan::parse("", "60"), Fan::Target(60));
-        assert_eq!(Fan::parse("40", ""), Fan::Fixed(40));
-        assert_eq!(Fan::parse("auto", ""), Fan::Auto);
+/// De fanstand (procent) bij `milli_c` voor een target van `t` °C: het
+/// minimum tot `t` - 10, lineair naar 100% bij min(`t` + 15, 85).
+fn curve(t: i32, milli_c: i32) -> u8 {
+    let lo = (t - 10) * 1000;
+    let hi = (t + 15).min(85) * 1000;
+    if milli_c <= lo || hi <= lo {
+        return 0;
     }
-
-    #[test]
-    fn the_fan_moves_in_small_steps_and_not_for_small_changes() {
-        let mut f = FanNow::new(Fan::Target(60));
-        // Eerst meteen de stand van de curve.
-        assert_eq!(f.next(40_000), Some(0));
-        f.pct = Some(0);
-        // Een paar graden erbij: onder de 5% blijft hij staan.
-        assert_eq!(f.next(51_000), None);
-        // Flink warmer: 2% per tik tot hij er is.
-        let mut steps = Vec::new();
-        for _ in 0..200 {
-            if let Some(p) = f.next(70_000) {
-                steps.push(p);
-                f.pct = Some(p);
-            }
-        }
-        assert!(steps.windows(2).all(|w| w[1] - w[0] <= 2));
-        // Bij 70 C op target 60 hoort 80%; binnen het dode gebied van 5%.
-        assert!(f.pct.is_some_and(|p| p.abs_diff(80) < 5), "{:?}", f.pct);
+    if milli_c >= hi {
+        return 100;
     }
+    u8::try_from((milli_c - lo) * 100 / (hi - lo)).unwrap_or(100)
 }
 
-/// Wat de kern met de fan doet (`hopos.fan`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Fan {
-    /// Niet aanraken (geen `hopos.fan`).
-    Leave,
-    /// Terug naar de firmware (`hopos.fan=auto`).
-    Auto,
-    /// Vast op zoveel procent tussen minimum en maximum.
-    Fixed(u8),
-    /// Op temperatuur (`hopos.fan.target`, °C): het minimum tot target - 10,
-    /// lineair naar 100% bij min(target + 15, 85).
-    Target(i32),
-}
-
-impl Fan {
-    pub(crate) fn parse(v: &str, target: &str) -> Self {
-        match (v, target.parse()) {
-            ("auto", _) => Self::Auto,
-            (_, Ok(t)) => Self::Target(t),
-            _ => v.parse().map_or(Self::Leave, Self::Fixed),
-        }
-    }
-
-    /// De fanstand (procent) bij `milli_c` voor een target van `t` °C.
-    pub(crate) fn curve(t: i32, milli_c: i32) -> u8 {
-        let lo = (t - 10) * 1000;
-        let hi = (t + 15).min(85) * 1000;
-        if milli_c <= lo || hi <= lo {
-            return 0;
-        }
-        if milli_c >= hi {
-            return 100;
-        }
-        u8::try_from((milli_c - lo) * 100 / (hi - lo)).unwrap_or(100)
-    }
-}
-
-/// Opent het SMC-gesprek, zoekt de die-sensoren en zet de fan.
-fn open_thermo(fan: Fan) -> Option<(Smc, DieSensors)> {
+/// Opent het SMC-gesprek en zoekt de die-sensoren.
+fn open_thermo() -> Option<(Smc, DieSensors)> {
     let (base, _) = fwinfo::reg("/arm-io/smc", 0)?;
-    let (sram, sram_size) = match crate::chip::CHIP.smc_sram {
-        Some(s) => s,
-        None => fwinfo::reg("/arm-io/smc", 1)?,
-    };
+    let (sram, sram_size) = crate::chip::CHIP.smc_sram;
     // SAFETY: `/arm-io/smc` reg[0] is het ASC-blok van de SMC (Device-
     // gemapt); SMC_POOL is van deze coprocessor alleen.
     let mut rt = unsafe { Rtkit::new(Pa(base), "smc", Pa(SMC_POOL.0), SMC_POOL.1, now) }.ok()?;
@@ -631,22 +555,42 @@ fn open_thermo(fan: Fan) -> Option<(Smc, DieSensors)> {
         "smc: thermometer on, {} die sensor(s), hottest {c:.1} C HOPOS_APPLE_TEMP",
         die.len()
     );
-    let mode = crate::chip::CHIP.fan_mode;
-    if fan == Fan::Auto {
-        match smc.fan_auto(mode) {
-            Ok(()) => println!("smc: fan 0 back to the firmware (hopos.fan=auto) HOPOS_APPLE_FAN"),
-            Err(e) => println!("smc: fan 0 not returned ({e}) HOPOS_APPLE_FAN_FAIL"),
-        }
+    Some((smc, die))
+}
+
+#[cfg(test)]
+mod fan_tests {
+    use super::*;
+
+    #[test]
+    fn the_curve_from_one_target() {
+        // Target 60: tot 50 het minimum, 100% bij 75, daartussen lineair.
+        assert_eq!(curve(60, 45_000), 0);
+        assert_eq!(curve(60, 50_000), 0);
+        assert_eq!(curve(60, 60_000), 40);
+        assert_eq!(curve(60, 75_000), 100);
+        // Een hoge target eindigt toch bij 85 C.
+        assert_eq!(curve(80, 85_000), 100);
     }
-    if let Fan::Fixed(pct) = fan {
-        match smc.fan_fixed(mode, pct) {
-            Ok((min, max, want)) => println!(
-                "smc: fan 0 fixed at {want:.0} rpm ({pct} % of {min:.0}..{max:.0}, hopos.fan) HOPOS_APPLE_FAN"
-            ),
-            Err(e) => {
-                println!("smc: fan 0 not set ({e}), the firmware keeps it HOPOS_APPLE_FAN_FAIL")
+
+    #[test]
+    fn the_fan_moves_in_small_steps_and_not_for_small_changes() {
+        let mut f = FanNow::new(Some(60));
+        // Eerst meteen de stand van de curve.
+        assert_eq!(f.next(40_000), Some(0));
+        f.pct = Some(0);
+        // Een paar graden erbij: onder de 5% blijft hij staan.
+        assert_eq!(f.next(51_000), None);
+        // Flink warmer: 2% per tik tot hij er is.
+        let mut steps = Vec::new();
+        for _ in 0..200 {
+            if let Some(p) = f.next(70_000) {
+                steps.push(p);
+                f.pct = Some(p);
             }
         }
+        assert!(steps.windows(2).all(|w| w[1] - w[0] <= 2));
+        // Bij 70 C op target 60 hoort 80%; binnen het dode gebied van 5%.
+        assert!(f.pct.is_some_and(|p| p.abs_diff(80) < 5), "{:?}", f.pct);
     }
-    Some((smc, die))
 }

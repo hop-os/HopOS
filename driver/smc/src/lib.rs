@@ -43,14 +43,11 @@ pub const ENDPOINT: u8 = 0x20;
 // Het protocol (m1n1 `src/smc.c`).
 const CMD_READ_KEY: u8 = 0x10;
 const CMD_WRITE_KEY: u8 = 0x11;
-const CMD_GET_KEY_BY_INDEX: u8 = 0x12;
 const CMD_INITIALIZE: u8 = 0x17;
 const CMD_NOTIFICATION: u8 = 0x18;
 
 /// `F0md`: de firmware houdt de fan in zijn eigen beleid ("system").
 const FAN_SYSTEM: u8 = 3;
-/// `F0md`: het beleid van de firmware.
-const FAN_AUTO: u8 = 0;
 /// `F0md`: handmatig, de fan volgt `F0Tg`.
 const FAN_MANUAL: u8 = 1;
 /// aurora `MACSMC_FAN_MODE_TIMEOUT_MS`.
@@ -85,9 +82,6 @@ pub const SHMEM_SIZE: u64 = 0x4000;
 pub const INIT_TIMEOUT_NS: u64 = 2_000_000_000;
 /// Hoe lang één opdracht mag duren.
 pub const CMD_TIMEOUT_NS: u64 = 1_000_000_000;
-/// De grootste sleutellijst die [`Smc::sensors`] doorloopt; een SMC die er
-/// meer meldt, meldt onzin.
-pub const MAX_KEYS: u32 = 4096;
 
 /// Een sleutel van vier tekens, big-endian zoals de SMC hem verwacht.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -210,13 +204,6 @@ pub type Result<T = (), E = Error> = core::result::Result<T, E>;
 
 /// Eén gevonden temperatuursleutel met zijn waarde.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sensor {
-    /// De sleutel.
-    pub key: Key,
-    /// Graden Celsius.
-    pub celsius: f32,
-}
-
 /// Wat de berichten van de SMC bijhouden; los van de [`Rtkit`], zodat de
 /// haak van `poll` hem kan lenen terwijl de mailbox geleend is.
 struct State {
@@ -364,12 +351,6 @@ impl Smc {
         self.with_rt(|rt, app| rt.quiesce(app))
     }
 
-    /// Of [`open`](Self::open) een draaiend gesprek overnam.
-    #[must_use]
-    pub fn adopted(&self) -> bool {
-        self.adopted
-    }
-
     fn send(&mut self, cmd: u8, size: u8, key: u32) -> Result<usize> {
         let id = (self.st.msgid & 0xf) as usize;
         self.st.msgid = self.st.msgid.wrapping_add(1);
@@ -509,13 +490,6 @@ impl Smc {
         Ok((min, max, want))
     }
 
-    /// Geeft fan 0 terug aan de firmware (aurora `macsmc_hwmon_fan_auto` en
-    /// `relock`): de modus op automaat, de unlock dicht.
-    pub fn fan_auto(&mut self, mode: &str) -> Result {
-        self.write(key(mode), &[FAN_AUTO])?;
-        self.write(key("Ftst"), &[0])
-    }
-
     /// De CPU-die-sensoren van deze machine uit `names` (`Te*` voor de
     /// E-cores, `Tp*` voor P en M; de lijst per machine van aurora,
     /// `t8152-j873-thermal.dtsi`): de eerste [`MAX_DIE`] die als float boven
@@ -556,30 +530,6 @@ impl Smc {
         Ok(best)
     }
 
-    /// De sleutel op index `i`: zo is de sleutellijst van dit silicium te
-    /// doorlopen zonder hem te kennen. Welke sensoren een machine heeft,
-    /// staat nergens gedocumenteerd; dit is de enige eerlijke manier om het
-    /// te weten te komen.
-    pub fn key_at(&mut self, i: u32) -> Result<Key> {
-        let r = self.cmd(CMD_GET_KEY_BY_INDEX, i)?;
-        Ok(Key((r >> 32) as u32))
-    }
-
-    /// Hoeveel sleutels deze SMC kent (sleutel `#KEY`, big-endian zoals
-    /// alle SMC-tellers).
-    pub fn count(&mut self) -> Result<u32> {
-        let k = key("#KEY");
-        let mut b = [0u8; 4];
-        let n = self.read(k, &mut b)?;
-        if n != 4 {
-            return Err(Error::Size {
-                key: k,
-                size: n as u16,
-            });
-        }
-        Ok(u32::from_be_bytes(b))
-    }
-
     /// Leest een sleutel als IEEE-754 float32 (het `flt `-type dat Apple
     /// voor temperaturen gebruikt), in graden.
     pub fn float(&mut self, key: Key) -> Result<f32> {
@@ -589,58 +539,6 @@ impl Smc {
             Some(v) if n == 4 => Ok(f32::from_le_bytes(*v)),
             _ => Err(Error::NotFloat { key, size: n }),
         }
-    }
-
-    /// Loopt de sleutellijst langs en geeft elke sleutel die met `T` begint
-    /// en als float leesbaar is aan `f`; geeft hoeveel dat er waren.
-    ///
-    /// Dit bestaat omdat de sensoren van een machine nergens staan
-    /// opgeschreven: Apple kiest per generatie andere namen. Voor de
-    /// meetbank en de eerste boot, niet per meting: het is één ronde over
-    /// honderden sleutels. Een sleutel die weigert wordt overgeslagen; een
-    /// opdracht zonder antwoord stopt de ronde (dan staat de SMC stil).
-    pub fn sensors(&mut self, mut f: impl FnMut(Sensor)) -> Result<u32> {
-        let n = self.count()?;
-        if n > MAX_KEYS {
-            return Err(Error::Size {
-                key: key("#KEY"),
-                size: u16::MAX,
-            });
-        }
-        let mut found = 0;
-        for i in 0..n {
-            let k = match self.key_at(i) {
-                Ok(k) => k,
-                Err(Error::Failed { .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            if k.0 >> 24 != u32::from(b'T') {
-                continue;
-            }
-            match self.float(k) {
-                Ok(c) => {
-                    found += 1;
-                    f(Sensor { key: k, celsius: c });
-                }
-                Err(Error::Failed { .. } | Error::NotFloat { .. } | Error::Size { .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(found)
-    }
-
-    /// De warmste temperatuursleutel van deze machine. De terugval als geen
-    /// van de bekende namen bestaat: een node die zijn hitte niet kent kan
-    /// er ook niet op ingrijpen, en dan is de warmste sensor een beter
-    /// antwoord dan géén antwoord.
-    pub fn hottest(&mut self) -> Result<Option<Sensor>> {
-        let mut best: Option<Sensor> = None;
-        self.sensors(|s| {
-            if best.is_none_or(|b| s.celsius > b.celsius) {
-                best = Some(s);
-            }
-        })?;
-        Ok(best)
     }
 }
 

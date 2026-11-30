@@ -17,7 +17,7 @@
 //!
 //! Dit crate is het beleid als rekenwerk: [`Governor::step`] krijgt de
 //! tellers van één sample en zegt of de knop om moet. De taak eromheen is
-//! [`run`]: een lus op de slaap van de executor die de tellers leest (de
+//! [`run_after_boot`]: een lus op de slaap van de executor die de tellers leest (de
 //! binary geeft ze), de flanken en elke 10 s een meetregel logt. De knop is
 //! van het board. Zo is het hele beleid op de host te toetsen, ook de lus.
 
@@ -574,10 +574,10 @@ impl Governor {
     }
 }
 
-/// Om de hoeveel tijd [`run`] zijn meetregel logt.
+/// Om de hoeveel tijd [`run_after_boot`] zijn meetregel logt.
 pub const REPORT_NS: u64 = 10_000_000_000;
 
-/// Wat [`run`] van de binary nodig heeft buiten de knop: de klok, de slaap
+/// Wat [`run_after_boot`] van de binary nodig heeft buiten de knop: de klok, de slaap
 /// en de tellers.
 pub trait Host {
     /// Monotone nanoseconden.
@@ -596,20 +596,10 @@ pub trait Host {
     fn log(&self, args: fmt::Arguments<'_>);
 }
 
-/// De governor als taak: eerst de klok vol ("boot"), dan elke
-/// [`SAMPLE_NS`] een sample en een oordeel over het venster van 50 ms, de
-/// flank naar stil na [`COOLDOWN_NS`], en elke [`REPORT_NS`] één
+/// De governor als taak, nadat de aanroeper de boot-flank zette: elke
+/// [`SAMPLE_NS`] een sample en een oordeel, en elke [`REPORT_NS`] één
 /// meetregel (`HOPOS_CLOCK`). `hold` is de pin uit de config
-/// (`hopos.clock`). Keert nooit terug.
-pub async fn run(mut knob: impl Knob, hold: Hold, host: &mut impl Host) {
-    let mut g = Governor::new();
-    g.hold = hold;
-    let c = g.boot(host.now(), &mut knob);
-    report_change(host, &c, None);
-    run_governor(g, knob, host, c.level).await;
-}
-
-/// Als [`run`], maar de boot-flank is al gezet: de aanroeper zette de klok
+/// (`hopos.clock`). Keert nooit terug. De boot-flank is al gezet: de aanroeper zette de klok
 /// vol met `Knob::full` vóór het net (de Pi's, hopos/src/telemetry.rs), en
 /// `level` is wat de knop toen meldde. Zo boot een geflipte kern zijn NIC
 /// op de volle klok, zoals een koude boot, ook als de vorige kern stil

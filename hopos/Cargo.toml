@@ -14,6 +14,11 @@ bench = false
 
 [features]
 default = []
+# De flip over de debugkabel en tcp/5556 (hopos/src/debugflip.rs): gereedschap
+# voor de bring-up van een nieuw board zonder (werkend) net, standaard niet
+# ingebouwd. Aan met `FEATURES=debugflip` (image/apple-m4.sh,
+# image/flip-bundle.sh) plus `hopos.debugflip=1`; zie docs/boards-apple.md.
+debugflip = []
 board-qemuvirt = ["dep:board-qemuvirt"]
 # De Pi's (board/raspi): image/rpi4.sh en image/rpi5.sh bouwen er een
 # kaart-image van; `link-raspi.ld` in plaats van `link.ld` (build.rs).

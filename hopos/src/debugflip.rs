@@ -14,8 +14,12 @@
 //! HOPFLIP1 <lengte in hex> <sha256 in hex>\n<lengte bytes>
 //! ```
 //!
-//! Aan met `hopos.debugflip=1`, alleen op een board dat zijn console kan
-//! lezen (`Board::CONSOLE_READS`). Tijdens de ontvangst leest de taak in een
+//! Gereedschap voor de bring-up van een nieuw board, standaard niet
+//! ingebouwd: de cargo-feature `debugflip` (`FEATURES=debugflip`) plus
+//! `hopos.debugflip=1`, alleen op een board dat zijn console kan lezen
+//! (`Board::CONSOLE_READS`). Met de vlag aan is tcp/5556 een kernvervanging
+//! zonder sleutel en zijn NIC- en schijffouten niet fataal: nooit in
+//! productie. Tijdens de ontvangst leest de taak in een
 //! strakke lus (de FIFO van de dockchannel is klein); de executor staat dan
 //! even stil. Een stilte van [`STALL`] breekt de ontvangst af. Elke uitkomst
 //! staat in één regel (`HOPOS_DEBUGFLIP_*`).
@@ -42,7 +46,7 @@ pub(crate) fn start(exec: &'static Executor) {
     if BOARD.boot_param("hopos.guardtest") == "1" {
         guard_selftest();
     }
-    if BOARD.boot_param("hopos.debugflip") != "1" {
+    if !crate::debugflip_mode() {
         return;
     }
     if !<Machine as Board>::CONSOLE_READS {
@@ -169,11 +173,6 @@ pub(crate) fn hand_over(buf: &[u8], sha: &[u8; 32], ns: u64) -> bool {
 /// de kabel verliest bytes, het netwerk niet). Alleen met
 /// `hopos.debugflip=1`; zonder Hop is er geen andere weg om te flippen.
 pub(crate) const TCP_PORT: u16 = 5556;
-
-/// Of de tcp-listener mag: dezelfde vlag als de kabel.
-pub(crate) fn tcp_enabled() -> bool {
-    BOARD.boot_param("hopos.debugflip") == "1"
-}
 
 #[cfg(test)]
 mod tests {

@@ -253,27 +253,26 @@ impl board::Watchdog for Apple {
     }
 }
 
-/// De thermometer is de SMC (`hopos.smc=1`): een blijvend gesprek dat 15 s
-/// na de start opent (`storage::thermo`), dan elke tik de heetste
-/// die-sensor. Bij het openen zet `hopos.fan=<procent>` de fan vast tussen
-/// zijn minimum en maximum: in automaat houdt de SMC van de M6 hem op zijn
-/// minimum, ook bij 93 C (aurora).
+/// De thermometer is de SMC (standaard aan, `hopos.smc=0` zet hem uit): een
+/// blijvend gesprek dat 15 s na de start opent (`storage::thermo`), dan elke
+/// tik de heetste die-sensor. De fan op temperatuur, `hopos.fan.target`
+/// (standaard 60 °C, `off` = niet aanraken): de firmware van de M4 en de M6
+/// stuurt hem niet, in automaat blijft hij op zijn minimum, ook bij 93 C.
 impl board::Thermal for Apple {
     fn temp_milli_c(&self) -> i32 {
-        if self.boot_param("hopos.smc") != "1" {
+        if self.boot_param("hopos.smc") == "0" {
             return 0;
         }
-        storage::thermo(storage::Fan::parse(
-            self.boot_param("hopos.fan"),
-            self.boot_param("hopos.fan.target"),
-        ))
+        storage::thermo(match self.boot_param("hopos.fan.target") {
+            "off" => None,
+            v => Some(v.parse().unwrap_or(60)),
+        })
     }
 }
 
 /// De klokknop: de p-state per cluster, zoals Linux hem zet
 /// ([`clock::PstateKnob`]); het beleid van de kern (`hopos.clock`,
-/// `hopos.mhz`) draait hem op en neer, zoals op de Pi's. Op een chip waar
-/// de clusterblokken niet gemeten zijn (de M6) alleen met `hopos.pstate`.
+/// `hopos.mhz`) draait hem op en neer, zoals op de Pi's.
 impl board::ClockKnob for Apple {
     type Knob = clock::PstateKnob;
     type KnobError = clock::Error;
@@ -282,11 +281,7 @@ impl board::ClockKnob for Apple {
 
     fn clock_knob(&self, mhz: Option<u32>) -> Option<Result<clock::PstateKnob, clock::Error>> {
         let param = |k: &'static str| self.boot_param(k);
-        Some(clock::knob(
-            mhz,
-            !self.boot_param("hopos.pstate").is_empty(),
-            &clock::Config { param: &param },
-        ))
+        Some(clock::knob(mhz, &clock::Config { param: &param }))
     }
 }
 
@@ -341,10 +336,9 @@ impl Board for Apple {
             head::FIRMWARE_X0.load(Relaxed)
         };
         let args = fwinfo::load(x0);
-        // De console zo vroeg mogelijk naar de dockchannel van de boom: op
-        // een chip zonder gemeten adres gingen de regels tot hier alleen
-        // naar uart0. De regel gaat al naar de nieuwe plek; de oude staat
-        // erin voor wie hem in `chip.rs` of `DOCK=` zet.
+        // De console zo vroeg mogelijk naar de dockchannel van de boom, als
+        // die afwijkt van `chip.rs`. De regel gaat al naar de nieuwe plek;
+        // de oude staat erin voor wie `chip.rs` bijwerkt.
         if let Some((d, _)) = fwinfo::reg("/arm-io/dockchannel-uart", 0)
             && let Some(old) = console::adopt_adt(d)
         {
@@ -447,13 +441,6 @@ impl Board for Apple {
                 chip::CHIP.soc,
                 clock::boot_states()
             );
-        } else if !chip::CHIP.measured && ps.is_empty() {
-            // Ook "off" leest de clusterblokken; op een chip waar die niet
-            // gemeten zijn, raakt de kern ze zonder vraag niet aan.
-            println!(
-                "cpufreq: the clusters keep the boot clock on {} (hopos.pstate=E,P tries the M4 recipe) HOPOS_APPLE_PSTATE_SKIP",
-                chip::CHIP.soc
-            );
         } else {
             match wdt::pstate_targets(ps) {
                 Some(t) => wdt::pstate_tune(t, false, &serror_check),
@@ -493,17 +480,6 @@ impl Board for Apple {
             return Err(Error::Twice("probe_nic"));
         }
         serror_check("the disk and everything before the NIC");
-        if self.boot_param("hopos.nic") == "off" {
-            println!("net: hopos.nic=off HOPOS_NIC_NONE");
-            return Ok(None);
-        }
-        if chip::CHIP.eth.is_none() {
-            println!(
-                "net: no ethernet table for {} HOPOS_NIC_NONE",
-                chip::CHIP.soc
-            );
-            return Ok(None);
-        }
         let how = pcie::init().map_err(Error::Nic)?;
         println!("{how}");
         serror_check("the apcie bring-up");
@@ -572,34 +548,23 @@ impl Board for Apple {
         board::cfgwin::or(fwinfo::config_text())
     }
 
-    /// De schijf: de ANS-NVMe, met het schrijfvenster uit de GPT.
-    /// Op een chip waar de ANS niet gemeten is, alleen met `hopos.disk=on`.
+    /// De schijf: de ANS-NVMe, met het schrijfvenster uit de GPT
+    /// (`hopos.disk=off` laat hem dicht).
     fn probe_disk(&self) -> Result<Option<storage::Disk>, Error> {
-        let ask = self.boot_param("hopos.disk");
-        let off = if chip::CHIP.measured {
-            ask == "off"
-        } else {
-            ask != "on"
-        };
-        if off && !chip::CHIP.measured && ask.is_empty() {
-            println!(
-                "disk: off on {} (the ANS is not measured on this chip; hopos.disk=on tries)",
-                chip::CHIP.soc
-            );
-        }
-        storage::probe_disk(off)
+        storage::probe_disk(self.boot_param("hopos.disk") == "off")
     }
 
     fn map_tail_normal(&self, pa: u64, size: u64) -> Option<Result<(), board::TailError>> {
         Some(map_tail_normal(pa, size).map_err(board::TailError::Refused))
     }
 
-    /// Daarnaast de plek 0xF000 (de loader, of het venster van een kern van
-    /// vóór `board::cfgwin`), zoals voorheen.
+    /// Het SMC-gesprek stil, zodat de nieuwe kern het overneemt.
     fn flip_quiesce(&self) {
         storage::thermo_quiesce();
     }
 
+    /// Daarnaast de plek 0xF000 (de loader, of het venster van een kern van
+    /// vóór `board::cfgwin`), zoals voorheen.
     fn flip_carry_config(&self, src: u64, len: u64) -> bool {
         fwinfo::carry_config(src, len)
     }

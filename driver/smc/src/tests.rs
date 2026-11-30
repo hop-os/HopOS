@@ -60,10 +60,6 @@ fn smc(f: &mut Fake, ep: u8, msg: u64) {
                 None => f.say(ep, (id << 12) | 0x84),
             }
         }
-        CMD_GET_KEY_BY_INDEX => match f.keys.get(arg as usize) {
-            Some(&(k, _)) => f.say(ep, (id << 12) | (u64::from(k) << 32)),
-            None => f.say(ep, (id << 12) | 0x84),
-        },
         _ => {}
     }
 }
@@ -121,7 +117,7 @@ fn key_encoding() {
 }
 
 #[test]
-fn open_reads_count_keys_and_floats() {
+fn open_reads_floats() {
     let (m, rt) = machine(&[
         ("#KEY", be(4)),
         ("TC0P", flt(51.5)),
@@ -131,8 +127,6 @@ fn open_reads_count_keys_and_floats() {
     let mut s = open(&m, rt).unwrap();
     assert_eq!(s.st.shmem, Some(m.sram.add(0x100)));
     // De melding na het adres is niet als antwoord gezien.
-    assert_eq!(s.count().unwrap(), 4);
-    assert_eq!(s.key_at(1).unwrap(), key("TC0P"));
     assert_eq!(s.float(key("TC0P")).unwrap(), 51.5);
     assert_eq!(
         s.float(key("TXXX")),
@@ -167,24 +161,6 @@ fn large_values_come_from_shared_memory() {
         s.float(key("RGEN")),
         Err(Error::Size { .. } | Error::NotFloat { .. })
     ));
-}
-
-#[test]
-fn sensors_and_hottest() {
-    let (m, rt) = machine(&[
-        ("#KEY", be(5)),
-        ("TC0P", flt(51.5)),
-        ("F0Ac", flt(1200.0)),
-        ("Tp01", flt(63.25)),
-        ("TB0T", vec![1, 2]),
-    ]);
-    let mut s = open(&m, rt).unwrap();
-    let mut seen = Vec::new();
-    // "#KEY" zelf staat op index 0 en begint niet met T; TB0T is geen float.
-    assert_eq!(s.sensors(|x| seen.push(x.key)).unwrap(), 2);
-    assert_eq!(seen, [key("TC0P"), key("Tp01")]);
-    let hot = s.hottest().unwrap().unwrap();
-    assert_eq!((hot.key, hot.celsius), (key("Tp01"), 63.25));
 }
 
 #[test]

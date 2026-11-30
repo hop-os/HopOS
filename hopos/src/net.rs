@@ -572,7 +572,8 @@ impl Node {
             Err(e) => println!("system: listen on {PORT}: {e} HOPOS_SYSTEM_FAIL"),
         }
         NET_READY.set();
-        if crate::debugflip::tcp_enabled() && exec.spawn(flip_listener(exec)).is_err() {
+        #[cfg(feature = "debugflip")]
+        if crate::debugflip_mode() && exec.spawn(flip_listener(exec)).is_err() {
             println!("debugflip: tcp listener not spawned HOPOS_DEBUGFLIP_FAIL");
         }
         if crate::conport::enabled() {
@@ -1148,6 +1149,7 @@ async fn console_listener(exec: &'static Executor, ip: Ipv4Addr) {
 /// `ok` of `fail` terug. `image/apple/debugflip.py --net <ip>`.
 ///
 /// [`TCP_PORT`]: crate::debugflip::TCP_PORT
+#[cfg(feature = "debugflip")]
 async fn flip_listener(exec: &'static Executor) {
     let port = crate::debugflip::TCP_PORT;
     let l = match io(|st| st.tcp_listen(port)) {
@@ -1171,6 +1173,7 @@ async fn flip_listener(exec: &'static Executor) {
 }
 
 /// Eén zending over tcp: de kopregel, de bytes, de overdracht.
+#[cfg(feature = "debugflip")]
 async fn flip_session(conn: &mut TcpConn) -> bool {
     let mut line: Vec<u8> = Vec::new();
     let mut b = [0u8; 1];

@@ -59,21 +59,12 @@ use fw::adt::{Adt, Node};
 ///   bit 0, MODE 3:1. Alleen de onderste vier bits aanraken: de rest is de
 ///   pinconfig van iBoot, en die wissen maakt de pin dood (GEMETEN: 0x74a02
 ///   → 0x2).
-///
-/// `None` op een chip die nog niet gemeten is: dan meldt [`survey`] wat de
-/// ADT zegt, en komt er geen NIC.
-static ETH: Option<Eth> = crate::chip::CHIP.eth;
+static ETH: &Eth = &crate::chip::CHIP.eth;
 
-/// De tabel, of waarom er geen is.
-fn eth() -> Result<&'static Eth, Why> {
-    ETH.as_ref()
-        .ok_or("apcie: no ethernet table for this chip yet (board/apple/src/chip.rs)")
-}
-
-/// Het poortnummer van de ethernet-poort (0 zonder tabel).
+/// Het poortnummer van de ethernet-poort.
 #[must_use]
 pub fn eth_port() -> u8 {
-    ETH.as_ref().map_or(0, |e| e.port)
+    ETH.port
 }
 
 // De poortregisters (Linux `pcie-apple.c`; m1n1 dezelfde).
@@ -109,91 +100,25 @@ const DART_TCR: u64 = 0x1000;
 const DART_BYPASS: u32 = (1 << 1) | (1 << 2);
 const DART_STREAMS: u64 = 16;
 
-// De apcie-node: config, RC en het PHY-blok staan op elke chip van de
-// T8122-tak op dezelfde plek; de rest per recept ([`Recipe`]).
+// De apcie-node van de M4 (m1n1 `regs_t8132`, BEWEZEN 29-08): config, RC,
+// het PHY-blok, PHY-IP en AXI2AF; zeven gedeelde vensters vóór die van de
+// poorten, de PHY op het PHY-blok + 0x8000.
 const IDX_CONFIG: usize = 0;
 const IDX_RC: usize = 1;
 const IDX_PHY: usize = 2;
+const IDX_PHY_IP: usize = 3;
+const IDX_AXI: usize = 4;
+const SHARED_REGS: usize = 7;
+const PHY_OFF: u64 = 0x8000;
 const PHY_CMN_OFF: u64 = 0x4000;
-/// PHYCMN_CLK: bit 31 = de referentieklok van 100 MHz staat (m1n1
-/// `APCIE_PHYCMN_CLK_100MHZ`; alleen de M5-tak wacht erop).
-const PHYCMN_CLK_100MHZ: u32 = 1 << 31;
+/// Wat de PHY_CTRL na de klok krijgt.
+const PHY_RUN: u32 = 0x200;
 
-/// Wat per chip verschilt in m1n1's T8122-tak (`struct reg_info` en de
-/// takken op `type`), letterlijk overgenomen: de M4 uit `regs_t8132`
-/// (BEWEZEN 29-08), de M5 uit PR #747 (`regs_t8142`, nog niet gemerged op
-/// 27-11, niet op ons ijzer geweest). Voor de M6 heeft m1n1 nog niets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Recipe {
-    /// De naam, zoals `hopos.apcie` hem noemt.
-    pub name: &'static str,
-    /// Gedeelde reg-vensters vóór die van de poorten.
-    shared_regs: usize,
-    /// De reg-index van PHY-IP en van AXI2AF.
-    idx_phy_ip: usize,
-    idx_axi: usize,
-    /// De PHY op het PHY-blok (m1n1: `phy_base[0] += 0x8000`, op de M5
-    /// 0x20000, "the PHY-PHY block is reg[3] = reg[2] + 0x20000").
-    phy_off: u64,
-    /// Wachten op de referentieklok vóór de PHY-klokken (M5, T602X).
-    refclk_wait: bool,
-    /// `AppleT8142PCIe::_initializeGen4Phy`: bit 16 van PHY-IP + 0x90 wissen.
-    gen4_clear: bool,
-    /// Wat de PHY_CTRL na de klok krijgt (0x200 op de T8122-tak, bit 27 op
-    /// de M5: `APCIECoreRCGen4::_apcieGPInit`).
-    phy_run: u32,
-    /// PMGR-domeinen op naam, ouders eerst, naast `clock-gates` (de M6: die
-    /// lijst is leeg, de domeinen heten `APCIE_*`).
-    power: &'static [&'static str],
-    /// De M6-weg ([`init_t8152`], [`link_up_t8152`]): iBoot laat de RC aan
-    /// en alleen de AUS5-PHY dicht; de poort gaat zoals Linux' pcie-apple
-    /// van aurora-silicon hem opzet.
-    aura: bool,
-}
-
-/// De M4 (`apcie,t8132`).
-pub const T8132: Recipe = Recipe {
-    name: "t8132",
-    shared_regs: 7,
-    idx_phy_ip: 3,
-    idx_axi: 4,
-    phy_off: 0x8000,
-    refclk_wait: false,
-    gen4_clear: false,
-    phy_run: 0x200,
-    power: &[],
-    aura: false,
-};
-
-/// De M6 (`apcie,t8152`): m1n1 heeft er nog geen (27-11). De ADT van 29-11
-/// legt hem naast de M5: dezelfde gedeelde vensters (RC, PHY, PHY-PHY op
-/// reg[2] + 0x20000, PHY-IP, AXI2AF) plus twee, dus 10 gedeeld en 6 per
-/// poort. De stappen zijn die van de M5; ONGETOETST op ijzer.
-///
-/// Stroom: `clock-gates` en `power-gates` van de apcie zijn leeg (ADT
-/// 29-11), de domeinen staan in de PMGR als boom met twee bladeren:
-/// APCIE_GP_AUS5 en APCIE_ST0_AUS5, met daarboven APCIE_AON_*, APCIE_PHY_SW,
-/// APCIE_SYS_GP/ST0 en APCIE_GP/ST0 (de OCLA's zijn debug en blijven uit).
-/// De bladeren aan, ouders eerst, zet de hele keten aan.
-pub const T8152: Recipe = Recipe {
-    name: "t8152",
-    power: &["APCIE_GP_AUS5", "APCIE_ST0_AUS5"],
-    aura: true,
-    // De rest is van de algemene weg, die de M6 niet neemt.
-    ..T8132
-};
-
-/// Het recept bij de compatible van `/arm-io/apcie`.
-#[must_use]
-pub fn recipe(compatible: impl Fn(&str) -> bool) -> Option<Recipe> {
-    if compatible("apcie,t8132") {
-        Some(T8132)
-    } else if compatible("apcie,t8152") {
-        Some(T8152)
-    } else {
-        None
-    }
-}
+/// De stroomdomeinen van de M6 op naam, ouders eerst: `clock-gates` en
+/// `power-gates` van zijn apcie zijn leeg (ADT 29-11), de domeinen staan in
+/// de PMGR als boom met deze twee bladeren; de bladeren aan zet de hele keten
+/// aan (de OCLA's zijn debug en blijven uit).
+const T8152_POWER: &[&str] = &["APCIE_GP_AUS5", "APCIE_ST0_AUS5"];
 
 const PHY_CTRL: u64 = 0x000;
 const PHY_CLK0REQ: u32 = 1 << 0;
@@ -223,9 +148,8 @@ const LNKCTL2_TLS: u16 = 0xf;
 const _: () = {
     assert!(LNKCAP2_SLS == 0b0111_1110);
     assert!(PORT_RID2SID < PORT_MSIMAP);
-    if let Some(e) = &crate::chip::CHIP.eth {
-        assert!(e.mmio.is_multiple_of(1 << 20) && e.mmio_size.is_power_of_two());
-    }
+    let e = &crate::chip::CHIP.eth;
+    assert!(e.mmio.is_multiple_of(1 << 20) && e.mmio_size.is_power_of_two());
 };
 
 const MS: u64 = 1_000_000;
@@ -253,10 +177,10 @@ pub type Why = &'static str;
 
 /// Brengt de controller en zijn poorten op. Draait hij al (m1n1 deed het
 /// onder de loader), dan blijft alles staan: de bring-up twee keer doen zou
-/// een werkende link neerhalen. Geeft de bootregel. `force` is
-/// `hopos.apcie` ([`recipe`]).
+/// een werkende link neerhalen. Geeft de bootregel. De M6 (`apcie,t8152`)
+/// neemt zijn eigen weg ([`init_t8152`]).
 pub fn init() -> Result<&'static str, Why> {
-    let e = eth()?;
+    let e = ETH;
     let root = dev::read32(Pa(e.ecam));
     if root != u32::MAX && root != 0 {
         return Ok("apcie: already up, left as the boot loader set it");
@@ -264,32 +188,27 @@ pub fn init() -> Result<&'static str, Why> {
     let t = fwinfo::adt().ok_or("no device tree")?;
     let chain = t.trace("/arm-io/apcie").ok_or("no /arm-io/apcie")?;
     let node = chain.node();
-    let r = recipe(|c| fwinfo::compatible(&t, node, c))
-        .ok_or("apcie: no recipe for this controller's compatible")?;
-    if r.aura {
-        return init_t8152(&t, &chain, r);
+    if fwinfo::compatible(&t, node, "apcie,t8152") {
+        return init_t8152(&t, &chain);
+    }
+    if !fwinfo::compatible(&t, node, "apcie,t8132") {
+        return Err("apcie: not an apcie,t8132 or apcie,t8152");
     }
     let reg = |i: usize| t.reg_at(&chain, i).map_or(0, |r| r.0);
-    let (config, rc, phy_ip, axi) = (
-        reg(IDX_CONFIG),
-        reg(IDX_RC),
-        reg(r.idx_phy_ip),
-        reg(r.idx_axi),
-    );
+    let (config, rc, phy_ip, axi) = (reg(IDX_CONFIG), reg(IDX_RC), reg(IDX_PHY_IP), reg(IDX_AXI));
     let phy_blk = reg(IDX_PHY);
     if config == 0 || rc == 0 || phy_blk == 0 || phy_ip == 0 || axi == 0 {
         return Err("incomplete reg set on /arm-io/apcie");
     }
-    let (phy, phy_cmn) = (phy_blk + r.phy_off, phy_blk + PHY_CMN_OFF);
+    let (phy, phy_cmn) = (phy_blk + PHY_OFF, phy_blk + PHY_CMN_OFF);
     let ports = t.u32(node, "#ports").unwrap_or(0) as usize;
     let nregs = t.prop(node, "reg").map_or(0, |r| r.len() / 16);
-    if ports == 0 || nregs <= r.shared_regs || !(nregs - r.shared_regs).is_multiple_of(ports) {
+    if ports == 0 || nregs <= SHARED_REGS || !(nregs - SHARED_REGS).is_multiple_of(ports) {
         return Err("apcie: ports and reg windows do not divide");
     }
-    let per_port = (nregs - r.shared_regs) / ports;
+    let per_port = (nregs - SHARED_REGS) / ports;
     step(format_args!(
-        "apcie: recipe {} config {config:#x} rc {rc:#x} phy {phy:#x} phy-ip {phy_ip:#x} axi {axi:#x}, {ports} ports, {per_port} reg/port",
-        r.name
+        "apcie: t8132 config {config:#x} rc {rc:#x} phy {phy:#x} phy-ip {phy_ip:#x} axi {axi:#x}, {ports} ports, {per_port} reg/port"
     ));
 
     // 1. Stroom. Zonder dit antwoordt geen register hieronder.
@@ -300,12 +219,7 @@ pub fn init() -> Result<&'static str, Why> {
         ));
     }
     let gates = pm.as_ref().map_or(0, |p| p.power_on(node));
-    let named = pm.as_ref().map_or(0, |p| p.power_on_named(r.power));
-    step(format_args!(
-        "apcie: {gates} power gate(s) enabled, {named} of {} named domain(s) {:?}",
-        r.power.len(),
-        r.power
-    ));
+    step(format_args!("apcie: {gates} power gate(s) enabled"));
     let mut tuned = 0;
     let mut apply = |n: Node, prop: &str, base: u64| {
         let c = pmgr::tunables(&t, n, prop, base);
@@ -319,21 +233,14 @@ pub fn init() -> Result<&'static str, Why> {
     dev::mb();
     apply(node, "apcie-common-tunables", rc);
     apply(node, "apcie-phy-tunables", phy_blk);
-    if r.refclk_wait && !poll(phy_cmn, PHYCMN_CLK_100MHZ, PHYCMN_CLK_100MHZ, 250 * MS) {
-        return Err("apcie: reference clock not available");
-    }
 
-    // 3. De PHY: twee klokken, dan uit reset. Op een chip zonder bewezen
-    // recept (de M6) eerst een meting en dan de kandidaten na elkaar.
+    // 3. De PHY: twee klokken, dan uit reset.
     phy_clocks(phy)?;
     rmw(phy + PHY_CTRL, PHY_RESET_T8132, 0);
     dev::delay(now, MS);
     rmw(phy + 4, 0, 0x01);
     apply(node, "apcie-phy-ip-pll-tunables", phy_ip);
     apply(node, "apcie-phy-ip-auspma-tunables", phy_ip);
-    if r.gen4_clear {
-        rmw(phy_ip + 0x90, 1 << 16, 0);
-    }
     rmw(phy + 4, 0, 0x10);
 
     // 4. De referentieklok en het root complex.
@@ -341,7 +248,7 @@ pub fn init() -> Result<&'static str, Why> {
     if !poll(phy + 0x8, 1, 1, 250 * MS) {
         return Err("apcie: PHY clock did not start");
     }
-    rmw(phy + PHY_CTRL, 0, r.phy_run);
+    rmw(phy + PHY_CTRL, 0, PHY_RUN);
     dev::write32(Pa(rc + 0x54), 0x140);
     dev::write32(Pa(rc + 0x50), 0x1);
     dev::mb();
@@ -358,7 +265,7 @@ pub fn init() -> Result<&'static str, Why> {
         let Some(bridge) = t.child(node, bridge_name(port)) else {
             continue;
         };
-        let i = port * per_port + r.shared_regs;
+        let i = port * per_port + SHARED_REGS;
         let (pb, pphy) = (reg(i), reg(i + 2));
         if pb == 0 || pphy == 0 {
             return Err("apcie: a port has no register windows");
@@ -424,7 +331,7 @@ const PORT_PHY_STRIDE: u64 = 0x4000;
 /// (iBoot laat 0x103: alle lanes aan poort 0), en de DART-tunables van
 /// apcie0 en apcie2 zolang die DART's nog niets doen. De poort zelf komt in
 /// [`link_up_t8152`].
-fn init_t8152(t: &Adt<'_>, chain: &fw::adt::Chain, r: Recipe) -> Result<&'static str, Why> {
+fn init_t8152(t: &Adt<'_>, chain: &fw::adt::Chain) -> Result<&'static str, Why> {
     let node = chain.node();
     let reg = |i: usize| t.reg_at(chain, i).map_or(0, |r| r.0);
     let (rc, phy, phyphy) = (reg(IDX_RC), reg(IDX_PHY), reg(3));
@@ -436,7 +343,7 @@ fn init_t8152(t: &Adt<'_>, chain: &fw::adt::Chain, r: Recipe) -> Result<&'static
         .ok_or("apcie: no lane-cfg in the ADT")?;
     // De APCIE-domeinen: iBoot laat ze aan; aanzetten wat al aan staat kost
     // niets en vangt een iBoot die het niet deed.
-    let named = Pmgr::open(*t).map_or(0, |p| p.power_on_named(r.power));
+    let named = Pmgr::open(*t).map_or(0, |p| p.power_on_named(T8152_POWER));
     let rd = |a: u64| dev::read32(Pa(a));
     step(format_args!(
         "apcie: t8152: rc {rc:#x} [50]={:#x} [4]={:#x} phyphy {phyphy:#x} [4]={:#x} lane-cfg {lane_cfg:#x}, {named} named domain(s) HOPOS_APCIE_T8152",
@@ -618,23 +525,13 @@ fn init_port(
     if !poll(pb + PORT_LINKSTS, 1 << 2, 0, 250 * MS) {
         return Err("apcie: port stayed busy");
     }
-    let touch = |what: &str| {
-        dev::mb();
-        println!(
-            "apcie:   {what:<22} LINKSTS {:#x}",
-            dev::read32(Pa(pb + PORT_LINKSTS))
-        );
-    };
-    touch("port ready");
 
     // De DesignWare-kern: alleen-lezen-registers even open, de tunables van
     // de brug erin, snelheid en breedte vast, dicht.
     rmw(cfg + DBI_RO_WR, 0, 1);
-    touch("DBI open");
     apply(bridge, "pcie-rc-tunables", cfg);
     apply(bridge, "pcie-rc-gen3-shadow-tunables", cfg);
     apply(bridge, "pcie-rc-gen4-shadow-tunables", cfg);
-    touch("rc tunables");
     let speed = max_link_speed(t, bridge);
     if speed > 0 {
         rmw(cfg + CAP + LNKCAP, LNKCAP_SLS, speed);
@@ -644,18 +541,12 @@ fn init_port(
             a,
             (dev::read16(a) & !LNKCTL2_TLS) | (speed as u16 & LNKCTL2_TLS),
         );
-        touch("speed");
         rmw(cfg + LINK_WIDTH_CTL, 0, SPEED_CHANGE);
-        touch("speed change");
     }
     rmw(cfg + PORT_LINK_CTL, PORT_LINK_MODE, 1 << 16);
-    touch("lane mode");
     rmw(cfg + LINK_WIDTH_CTL, LINK_WIDTH, 1 << 8);
-    touch("link width");
     rmw(cfg + CAP + LNKCAP, LNKCAP_MLW, 1 << 4);
-    touch("LNKCAP width");
     rmw(cfg + DBI_RO_WR, 1, 0);
-    touch("DBI closed");
     Ok(())
 }
 
@@ -687,7 +578,7 @@ fn gpio_set(e: &Eth, pin: u64, v: bool) {
 /// GPIO, de register-PERST, en de training. Tijden uit de ADT
 /// (`t-refclk-to-perst`, `perst-to-config`: beide 100 ms).
 pub fn link_up(timeout_ns: u64) -> Result<(), Why> {
-    let e = eth()?;
+    let e = ETH;
     if crate::chip::CHIP.soc == "t8152" {
         return link_up_t8152(e, timeout_ns);
     }
@@ -718,7 +609,7 @@ pub fn link_up(timeout_ns: u64) -> Result<(), Why> {
 pub fn port_irq_base() -> Option<u32> {
     let t = fwinfo::adt()?;
     let v = t.prop(t.path("/arm-io/apcie")?, "interrupts")?;
-    let at = usize::from(ETH.as_ref()?.port) * 4;
+    let at = usize::from(ETH.port) * 4;
     let w = v.get(at..at.checked_add(4)?)?;
     Some(u32::from_le_bytes(w.try_into().ok()?))
 }
@@ -727,8 +618,7 @@ pub fn port_irq_base() -> Option<u32> {
 /// niet aankwam (INTMSK 0xfffffff0 laat INTA tot en met INTD door).
 #[must_use]
 pub fn port_intx() -> (u32, u32) {
-    let Some(e) = ETH.as_ref() else { return (0, 0) };
-    let b = e.port_base;
+    let b = ETH.port_base;
     (
         dev::read32(Pa(b + PORT_INTSTAT)),
         dev::read32(Pa(b + PORT_INTMSK)),
@@ -864,7 +754,7 @@ pub struct Endpoint {
 /// endpoint achter de ethernet-poort.
 pub fn enumerate_nic() -> Result<Endpoint, Why> {
     link_up(500 * MS)?;
-    let t = eth()?;
+    let t = ETH;
     let (mmio, mmio_size, bus_n) = (t.mmio, t.mmio_size, t.port);
     match t.iommu_sid {
         Some(sid) => dart_identity(t, sid)?,
@@ -922,24 +812,6 @@ pub fn enumerate_nic() -> Result<Endpoint, Why> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_recipe_follows_the_compatible() {
-        let m4 = |c: &str| c == "apcie,t8132";
-        let m6 = |c: &str| c == "apcie,t8152";
-        let next = |c: &str| c == "apcie,t8162";
-        assert_eq!(recipe(m4), Some(T8132));
-        assert_eq!(recipe(m6), Some(T8152));
-        assert_eq!(recipe(next), None);
-        const { assert!(T8152.aura && !T8132.aura) };
-        // De M4 blijft wat op 29-08 bewezen is.
-        assert_eq!(
-            (T8132.shared_regs, T8132.idx_phy_ip, T8132.idx_axi),
-            (7, 3, 4)
-        );
-        assert_eq!((T8132.phy_off, T8132.phy_run), (0x8000, 0x200));
-        assert_eq!((T8132.refclk_wait, T8132.gen4_clear), (false, false));
-    }
 
     #[test]
     fn dart_ptes_like_linux() {

@@ -23,19 +23,19 @@ cd "$DIR"
 
 # Eerst de bundel (stempel B): flip-bundle bouwt zelf, en schrijft dezelfde
 # kern-ELF als de build van A hieronder.
-HOPOS_STAMP=B sh "$DIR/image/flip-bundle.sh" virt >"$ART/bundle.log" 2>&1 || {
+HOPOS_STAMP=B FEATURES=debugflip sh "$DIR/image/flip-bundle.sh" virt >"$ART/bundle.log" 2>&1 || {
 	tail -5 "$ART/bundle.log"
 	echo "ROOD: geen bundel"
 	exit 1
 }
 cp "$DIR/target/hopos-virt.flip" "$ART/b.flip"
 # Kern C, voor de flip over tcp/5556 (B -> C).
-HOPOS_STAMP=C sh "$DIR/image/flip-bundle.sh" virt >>"$ART/bundle.log" 2>&1 || {
+HOPOS_STAMP=C FEATURES=debugflip sh "$DIR/image/flip-bundle.sh" virt >>"$ART/bundle.log" 2>&1 || {
 	echo "ROOD: geen bundel C"
 	exit 1
 }
 cp "$DIR/target/hopos-virt.flip" "$ART/c.flip"
-HOPOS_STAMP=A cargo build --quiet --release --target "$TARGET" -p hopos --features board-qemuvirt
+HOPOS_STAMP=A cargo build --quiet --release --target "$TARGET" -p hopos --features board-qemuvirt,debugflip
 cp "$DIR/target/$TARGET/release/hopos" "$ART/kern-a.elf"
 
 PORT="$(port 0 CONPORT)"

@@ -15,6 +15,7 @@
 mod clock;
 mod config;
 mod conport; // de console over TCP: de ring achter de UART (conport.rs)
+#[cfg(feature = "debugflip")]
 mod debugflip; // de flip over de debugkabel (debugflip.rs)
 mod flip; // FLIP: de kern-flip (flip.rs)
 mod glue; // `DevMem`, `KernConsole` en de outbox van een slot (glue.rs)
@@ -284,6 +285,13 @@ fn boot(board: &'static Machine, el: u8, wd: watchdog::Armed) -> ! {
 /// net (04-10, sinds 302d257 vier KB dieper; A13b en elke kern daarna).
 /// Los zijn het buren: de diepste boot is daar 156 KB, warm en koud.
 #[inline(never)]
+/// Bring-up over de debugkabel ([`debugflip`], feature `debugflip` plus
+/// `hopos.debugflip=1`): dan zijn NIC- en schijffouten niet fataal, zodat de
+/// node de volgende flip nog aanneemt. Zonder de feature altijd `false`.
+pub(crate) fn debugflip_mode() -> bool {
+    cfg!(feature = "debugflip") && BOARD.boot_param("hopos.debugflip") == "1"
+}
+
 fn setup(board: &'static Machine, el: u8, wd: watchdog::Armed) -> <Machine as Board>::Sleeper {
     // FLIP: de landing. Daarvóór gingen in `kmain` alleen de heap, de
     // feitenpagina, `discover` (het board), de watchdog (`wd`, gewapend) en
@@ -442,7 +450,7 @@ fn setup(board: &'static Machine, el: u8, wd: watchdog::Armed) -> <Machine as Bo
     // flip niet opkomt is daar het experiment, geen bewoner die zijn net
     // verliest; fataal zou de luisteraar van de volgende flip platleggen
     // (de M6, 29-11).
-    let must_net = carried.is_some() && board.boot_param("hopos.debugflip") != "1";
+    let must_net = carried.is_some() && !debugflip_mode();
     match board.probe_nic() {
         Ok(Some(nic)) => nic_up(exec, board, system, nic, carried),
         Ok(None) if must_net => {
@@ -462,6 +470,7 @@ fn setup(board: &'static Machine, el: u8, wd: watchdog::Armed) -> <Machine as Bo
 
     // De flip-taak, en na een landing de guard.
     flip::start(exec, hok.is_some());
+    #[cfg(feature = "debugflip")]
     debugflip::start(exec);
     // De slots: de kooi-lijm, de lifecycle-actor en de servicers (slots.rs).
     // Met een overdracht adopteren ze de bewoners, en Hop komt pas als het

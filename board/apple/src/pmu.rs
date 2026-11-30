@@ -184,9 +184,7 @@ fn join<'b>(a: &str, b: &str, buf: &'b mut [u8; 48]) -> Option<&'b str> {
 /// Meldt aan iBoot dat deze boot gelukt is: `boot_stage` = 0x30, en de
 /// tellers op nul als er iets in stond. Eén regel, ook als het niet lukt.
 pub(crate) fn mark_started() {
-    let Some(g) = crate::chip::CHIP.pmu else {
-        return;
-    };
+    let g = crate::chip::CHIP.pmu;
     let Some((s, scr, bus)) = pmic(g) else {
         println!("pmu: no primary SPMI PMU in the ADT, boot flags untouched HOPOS_APPLE_PMU_NONE");
         return;

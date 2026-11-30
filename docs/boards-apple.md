@@ -63,10 +63,10 @@ Debug-USB-device vast: dicht voor je begint (29-08). De loader springt met
 overdracht als na `kmutil configure-boot --raw --entry-point 2048`.
 
 `hopos.cfg`-sleutels van dit board: `hopos.system.core=small|big|N`,
-`hopos.pstate=off|E,P` (de p-state van de boot per cluster, standaard
-5,6; daarna is de klok van het beleid), `hopos.clock` en `hopos.mhz` (de
-klokknop, zoals op de Pi's: zie "De klokknop"), `hopos.disk=off`,
-`hopos.smc=1`. Kooien zijn er altijd (`hopos.cages` en
+`hopos.pstate=off|E,P` (de p-state van de boot per cluster op de M4,
+standaard 5,6; daarna is de klok van het beleid), `hopos.steps.*` (de
+klokladder, zie "Klok, temperatuur en fan"), `hopos.disk=off`, `hopos.smc=0`
+(de SMC uit) en `hopos.fan.target` (°C, standaard 60, `off`). Kooien zijn er altijd (`hopos.cages` en
 de voorproef zijn weg, 10-11): de zelftest van de kern,
 `HOPOS_OS_SELFTEST`, toetst de rotatie en is fataal als hij zakt.
 
@@ -148,13 +148,10 @@ ok`). Op de M4 zelf heeft het nog niet gedraaid: dat is de checklist.
 8. **De watchdog** (`hopos/src/watchdog.rs`, de `hw`-module van Apple):
    `board_apple::wdt::{arm, pet, off}` op de primaire van `/arm-io/wdt`,
    30 s op 24 MHz (de klok staat niet in de boom: de regel zegt het).
-9. **De klok en de temperatuur** (`hopos/src/telemetry.rs`): de wachter op
-   de p-states (`board_apple::wdt::PStateWatch`) meldt
-   elke sprong (`HOPOS_APPLE_PSTATE`). De temperatuur staat met
-   `hopos.smc=1` één keer in de bootlog (`HOPOS_APPLE_TEMP`); niet
-   standaard, want op v2 kwam het INITIALIZE-antwoord nooit (31-08) en
-   een half opgestarte RTKit-coprocessor die niemand pollt loopt vol. Op de
-   tik staat hij niet (elke meting praat de SMC wakker en weer in slaap).
+9. **De klok en de temperatuur** (`hopos/src/telemetry.rs`): de klokladder
+   meldt elke trede (`HOPOS_CLOCK_EDGE`); de SMC opent 15 s na de start
+   (`HOPOS_APPLE_TEMP`) en meldt elke 10 s het vermogen
+   (`HOPOS_APPLE_POWER`).
 10. **De wekker van de app-cores** (02-10, `hopos/src/cage.rs`, Go's
     `kern/slots/waker.go`): een app-core idlet met een yield
     (`APP_IDLE_MODE = IDLE_YIELD`) en slaapt in de WFI van de switcher,
@@ -188,10 +185,9 @@ betekent. Onder m1n1 eerst; pas daarna installeren. Bouw met een config:
 5. `cores: via m1n1's spin-table (...)` onder m1n1; `cores: ours` na de
    installatie. `cfg: hopos.cfg from the window in the image, N bytes
    HOPOS_CFG` (of `from the loader`); `HOPOS_CFG_NONE` = een leeg venster.
-   `cpufreq: cluster 0 (E): pstate 1 (900 MHz) -> 5/...`. Met `hopos.smc=1`:
-   `smc: die 41.5 C at boot HOPOS_APPLE_TEMP`; `HOPOS_APPLE_SMC_FAIL` of een
-   `smc: ...`-fout is de meting van 31-08 opnieuw (geen shmem-adres), en
-   dan hoort de boot gewoon door te gaan (hooguit ~8 s later).
+   `cpufreq: cluster 0 (E): pstate 1 (900 MHz) -> 5/...`. Na 15 s:
+   `smc: thermometer on, N die sensor(s) ... HOPOS_APPLE_TEMP`; een
+   `HOPOS_APPLE_SMC_FAIL` stopt alleen de thermometer, de node draait door.
 6. **Met `hopos.system.core=small`**: `oscore: moving the kern from core 6 to
    core 0 ... HOPOS_OSCORE_MOVE`, dan `oscore: the kern runs on core 0
    HOPOS_OSCORE_UP`. Stil daarna: de nieuwe core kwam niet uit m1n1's
@@ -332,7 +328,7 @@ hun Linux en hun loader `aura`, met een devicetree voor precies deze machine):
 | p-states: de tabel begint bij stand 2, elk verzoek geverifieerd, geen PLL-reeksen | linux `apple-soc-cpufreq.c` `soc_t8152_info` | `chip::Dvfs`, `clock.rs` |
 | de boot-vlaggen van iBoot in de PMIC (`boot_stage`, `boot_error_count`) | linux `macsmc-reboot.c`, `spmi-apple-controller.c` gen4 | `pmu.rs` (ook op de M4, SPMI gen1) |
 | SMC-SRAM op 0x3_0de0_0000 (niet in de ADT) | linux `t8152-j873g.dts` | `chip.smc_sram` |
-| de fan blijft in automaat op zijn minimum, ook bij 93 C | linux `t8152-j873-thermal.dtsi` | nog niets: zie hieronder |
+| de fan blijft in automaat op zijn minimum, ook bij 93 C | linux `t8152-j873-thermal.dtsi` | `hopos.fan.target`: zie hieronder |
 
 Drie lessen die op ijzer kosten:
 
@@ -344,11 +340,15 @@ Drie lessen die op ijzer kosten:
   core en geeft het op als zijn eerste verbinding met de nieuwe kern niet
   binnen 3 s lukt (`SYS_DIAL_TIMEOUT`). Elke trage stap vóór het net
   (een HELLO afwachten, een SMC-gesprek) laat Hop vallen. Daarom adopteert
-  de M6 een levende ANS zonder te wachten, en staat `hopos.smc` uit.
-- **De kabel is het noodpad.** `hopos.debugflip=1` (niet in de productie-
-  config) neemt een bundel aan over de debugkabel (protocol 1, langzaam) en
-  over tcp/5556 (`image/apple/debugflip.py --net IP`); daarmee ging de hele
-  bring-up zonder Recovery. `image/apple/console-watch.sh` leest de kabel.
+  de M6 een levende ANS zonder te wachten, en opent de SMC pas na 15 s.
+- **De kabel is het noodpad** voor een volgend board. Standaard niet
+  ingebouwd: bouw met `FEATURES=debugflip` (image/apple-m4.sh,
+  image/flip-bundle.sh) en zet `hopos.debugflip=1`. Dan neemt de kern een
+  bundel aan over de debugkabel (protocol 1, langzaam) en over tcp/5556
+  (`image/apple/debugflip.py --net IP`), en zijn NIC- en schijffouten niet
+  fataal; daarmee ging de hele bring-up van de M6 zonder Recovery. Nooit in
+  productie: tcp/5556 vervangt de kern zonder sleutel.
+  `image/apple/console-watch.sh` leest de kabel.
 
 Klok, temperatuur en fan (30-11, M4 en M6): de SMC is een blijvend gesprek
 dat 15 s na de start opent (dan staat het net, ook na een flip) en vóór een

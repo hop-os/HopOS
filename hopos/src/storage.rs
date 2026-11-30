@@ -175,7 +175,7 @@ pub(crate) fn probe() -> Option<Disk> {
         // (main.rs `must_net`): de node blijft staan en neemt de volgende
         // flip aan. Op de M6 (29-11) kostte elke FATAL een herstart, en na
         // een paar daarvan startte iBoot het image niet meer.
-        Err(e) if crate::BOARD.boot_param("hopos.debugflip") == "1" => {
+        Err(e) if crate::debugflip_mode() => {
             println!("disk: {e}; debugflip mode, the node stays up without a disk HOPOS_DISK_FAIL");
             None
         }

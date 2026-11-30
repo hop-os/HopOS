@@ -11,12 +11,8 @@
 #                                           image/cfg/headless.cfg; CFG=
 #                                           zonder pad: een leeg venster)
 #   APP=hop image/apple-m4.sh               + Hop (../hop/hop, rol hop)
-#   MODEL=m6 DOCK=0x... image/apple-m4.sh   de Mac mini M6 (t8152, feature
-#                                           board-apple-m6) → target/apple-m6;
-#                                           DOCK = de dockchannel uit ioreg
-#                                           (docs/boards-apple.md "De M6");
-#                                           zonder DOCK alleen uart0 tot de
-#                                           ADT gelezen is
+#   MODEL=m6 image/apple-m4.sh              de Mac mini M6 (t8152, feature
+#                                           board-apple-m6) → target/apple-m6
 #   image/apple/boot-cycle.sh target/apple-m4/hopos-apple.img [s]
 #                                           → via m1n1's proxy laden en starten
 #
@@ -57,8 +53,6 @@ m6) FEATURE=board-apple-m6 ;;
 esac
 OUT="$DIR/target/apple-${MODEL:-m4}"
 RAM_BASE=0x10100000000
-# DOCK=<adres>: de dockchannel voor de eerste regel (board/apple/build.rs).
-export HOPOS_APPLE_DOCK="${DOCK-}"
 
 cd "$DIR"
 mkdir -p "$OUT"
@@ -73,6 +67,8 @@ if [ -n "${EMBED-}" ]; then
 else
 	export HOPOS_EMBED=""
 fi
+# FEATURES=<extra>: achter de board-feature, bv. FEATURES=debugflip.
+[ -n "${FEATURES:-}" ] && FEATURE="$FEATURE,$FEATURES"
 cargo build --quiet --release --target "$TARGET" -p hopos --features "$FEATURE"
 ELF="$DIR/target/$TARGET/release/hopos"
 IMG="$OUT/hopos-apple.img"

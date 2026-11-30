@@ -98,12 +98,14 @@ cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features 
 cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-rpi5
 echo "== target: hopos (rk3566)"
 cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-rk3566
-echo "== target: hopos (apple: de Mac mini M4, docs/boards-apple.md): clippy en het image"
+echo "== target: hopos (apple: de Mac mini M4 en M6, docs/boards-apple.md): clippy en het image"
 # De Apple-lijm (cage.rs, watchdog.rs, telemetry.rs) bestaat alleen met
 # board-apple; de werkruimte-clippy ziet hem niet. Het image loopt het echte
 # bouwpad: de release-build, de stub-toets en het config-venster op 0xF000.
 cargo clippy --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-apple -- -D warnings
 sh image/apple-m4.sh
+cargo clippy --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-apple-m6 -- -D warnings
+MODEL=m6 sh image/apple-m4.sh
 echo "== target: hopos (riscv64: qemuvirt-riscv, licheerv)"
 cargo build --quiet --target riscv64gc-unknown-none-elf -p hopos --features board-qemuvirt-riscv
 cargo build --quiet --target riscv64gc-unknown-none-elf -p hopos --features board-licheerv

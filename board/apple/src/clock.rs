@@ -7,19 +7,11 @@
 //! `apple_soc_cpufreq_set_target`): wacht tot BUSY (bit 31) van het
 //! commando-register (CLUSTER_PSTATE, +0x20020) nul is, hoogstens 400 µs;
 //! vervang PS1 (bits 4:0) en zet SET (bit 25); schrijf, en wacht daarna
-//! niet. Elke cluster is een eigen klok. Er is geen "plafond waaronder de
-//! APSC governt": tot 28-11 dacht de code dat, maar wat `pstate_tune` bij de
-//! boot schrijft (m1n1's default 5/6) is de gevraagde p-state, en daar
-//! bleef de node op staan (E 2172, P 2352 MHz).
+//! niet. Elke cluster is een eigen klok; de firmware regelt hem niet.
 //!
-//! Twee standen voor beide clusters samen: vol is per cluster de hoogste
-//! p-state uit `voltage-states` (begrensd door `hopos.mhz`), stil is de
-//! laagste. Het commentaar van Linux: het register negeert "boost
-//! limitations", dus de hardware kan lager leveren dan de topstate vraagt.
-//!
-//! Wat de knop niet weet: de temperatuur (de SMC meet hier alleen bij de
-//! boot, `lib.rs`), en de throttle-registers van de M4-familie (die van
-//! m1n1 bestaan op de t8132 niet, `wdt.rs`). `hopos.mhz` is daarom de rem.
+//! Het beleid is de ladder ([`rungs`], `hopos.steps.*`): stil plus treden in
+//! procenten van de maximale klok per core-type. De temperatuur komt van de
+//! SMC (`storage::thermo`); boven 90 C houdt het beleid de klok op de basis.
 
 use crate::fwinfo;
 use crate::wdt::{cluster_base, ps_mhz};
@@ -61,12 +53,6 @@ pub struct Plan {
 /// Waarom er geen knop is.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Een chip waar de clusterblokken niet gemeten zijn (de M6), zonder
-    /// `hopos.pstate` die het toch vraagt.
-    NotMeasured {
-        /// De SoC.
-        soc: &'static str,
-    },
     /// Geen ADT, pmgr-node, impl-reg of `voltage-states` voor een cluster.
     NoTable {
         /// De cluster (0 = E, 1 = P).
@@ -92,10 +78,6 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = |c: &usize| NAMES.get(*c).copied().unwrap_or("?");
         match self {
-            Self::NotMeasured { soc } => write!(
-                f,
-                "the cluster blocks of {soc} are not measured (hopos.pstate=E,P tries the M4 recipe)"
-            ),
             Self::NoTable { cluster } => write!(
                 f,
                 "cluster {cluster} ({}) has no impl-reg or voltage-states in the ADT",
@@ -454,17 +436,8 @@ impl fmt::Display for BootStates {
 }
 
 /// De knop van deze boot: de tabellen en de clusterblokken uit de ADT.
-/// `asked` is of `hopos.pstate` gezet is (op een niet gemeten chip de
-/// enige weg naar een knop).
-pub(crate) fn knob(
-    cap_mhz: Option<u32>,
-    asked: bool,
-    cfg: &Config<'_>,
-) -> Result<PstateKnob, Error> {
+pub(crate) fn knob(cap_mhz: Option<u32>, cfg: &Config<'_>) -> Result<PstateKnob, Error> {
     let chip = &crate::chip::CHIP;
-    if !chip.dvfs.known && !asked {
-        return Err(Error::NotMeasured { soc: chip.soc });
-    }
     let t = fwinfo::adt().ok_or(Error::NoTable { cluster: 0 })?;
     let pm = t
         .path(fwinfo::pmgr_path())
@@ -598,8 +571,6 @@ mod tests {
             plan([&E, &[1500, 1500]], None),
             Err(Error::OneState { cluster: 1 })
         );
-        let e = Error::NotMeasured { soc: "t8152" };
-        assert!(format!("{e}").contains("t8152"));
     }
 
     #[test]

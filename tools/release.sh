@@ -37,6 +37,8 @@
 #                                  hopos-apple.img, naast install.sh en de
 #                                  README; installeren uit Recovery met
 #                                  `sh /Volumes/HOPOS/install.sh go`
+#   hopos-apple-m6-headless.img.gz idem voor de Mac mini M6 (MODEL=m6,
+#                                  apple-m6.cfg)
 #   hopos-licheerv-headless.img.gz image/licheerv-agent.sh, met de config
 #                                  in het venster en Hop (riscv64) in de
 #                                  kern gebakken (STAGE=); en de
@@ -196,6 +198,15 @@ apple() {
 	card target/apple-m4/hopos-apple-card.img hopos-apple-headless.img
 	flip apple headless 0 ""
 }
+# De Mac mini M6 (t8152): dezelfde stick, een eigen image en config.
+apple_m6() {
+	MODEL=m6 CFG="$DIR/image/cfg/headless.cfg $DIR/image/cfg/apple-m6.cfg" EMBED="$HOP_ELF" sh image/apple-m4.sh
+	cargo run -q -p mkcard -- -o target/apple-m6/hopos-apple-card.img -size 32 -start 2048 \
+		-label HOPOS -vollabel -verify "target/apple-m6/hopos-apple.img=hopos-apple.img" \
+		"image/apple/install.sh=install.sh" "image/apple/README-m4.txt=README.txt" >&2
+	card target/apple-m6/hopos-apple-card.img hopos-apple-m6-headless.img
+	flip apple-m6 headless 0 ""
+}
 licheerv() {
 	STAGE="$HOP_RV" CFG="$DIR/image/cfg/headless.cfg $DIR/image/cfg/licheerv.cfg" LICHEERV_DONOR_SHA256=$LRV_DONOR_SHA sh image/licheerv-agent.sh
 	card target/licheerv/hopos-licheerv.img hopos-licheerv-headless.img
@@ -220,6 +231,7 @@ for FLAVOR in headless headfull; do
 	done
 done
 job apple-headless apple
+job apple-m6-headless apple_m6
 job licheerv-headless licheerv
 batch
 skip "apple headfull: board-apple heeft geen gui-feature"

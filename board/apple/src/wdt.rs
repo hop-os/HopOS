@@ -9,21 +9,19 @@
 //! voor je deed. [`quiet`] zet ELK venster van `/arm-io/wdt` stil (het
 //! primaire met CTL op nul, de volgende met een nul op offset 0), ongeacht
 //! `wdt-version`: een watchdog die je per ongeluk laat staan reset je node,
-//! en een nul schrijven die er al stond kost niets. [`arm`], [`pet`] en
-//! [`off`] nemen de primaire over voor het beleid van de kern (HOP-leven =
+//! en een nul schrijven die er al stond kost niets. [`arm`] en [`pet`]
+//! nemen de primaire over voor het beleid van de kern (HOP-leven =
 //! node-leven, hopos `watchdog.rs`), met dezelfde vorm als
 //! `board_uefi::watchdog` en de tellerklok van 24 MHz in de regel: die staat
 //! niet in de boom, en een verkeerde aanname hoort in de console te staan,
 //! niet in een stille reset.
 //!
-//! De clusters ([`pstate_tune`], [`PStateWatch`]): iBoot laat ze laag achter en na de boot
+//! De clusters ([`pstate_tune`]): iBoot laat ze laag achter en na de boot
 //! regelt niemand ze meer. GEMETEN 01-09: E op p-state 1 (900 MHz), P op 4;
 //! elke core die WIJ uit reset halen begint laag. Na m1n1's
 //! `cpufreq_init_cluster`-recept voor de naaste familie (t8122/t6030):
 //! 723,8 Msteps/s op een E-core, precies de 2172/900 = 2,41x van de tabel.
-//! Het doel is bewust niet de top (E 5 = 2,17 GHz @ 785 mV, P 6 = 2,35 GHz @
-//! 780 mV): zonder thermometer blind naar de 1150 mV-hoek klokken is vragen
-//! om problemen.
+//! Daarna zet de klokladder (`clock.rs`) de stand.
 
 use crate::fwinfo;
 use core::fmt::{self, Write as _};
@@ -367,74 +365,6 @@ pub fn pstate_targets(v: &str) -> Option<[u64; 2]> {
     }
 }
 
-/// De wachter op de p-states (Go `PStateWatch`): leest per cluster
-/// CLUSTER_PSTATE en zegt alleen iets als hij VERANDERT. Dat beantwoordt de
-/// vraag die [`pstate_tune`] openliet: klokt de APSC (de hardware-governor
-/// die wij aanzetten) uit zichzelf terug als er niets te doen is, en weer
-/// omhoog onder belasting? Een node die stil op zijn plafond staat, kost
-/// dit geen consoleregel.
-///
-/// Alleen-lezen: hij schrijft nooit een p-state. Eén eigenaar, de taak die
-/// [`PStateWatch::poll`] elke paar seconden roept.
-pub struct PStateWatch {
-    /// Het DVFM-blok per cluster (E, P), als de boom het geeft.
-    base: [Option<Pa>; 2],
-    /// De laatst gemelde p-state per cluster.
-    last: [Option<u64>; 2],
-}
-
-impl PStateWatch {
-    /// De wachter over de clusters uit de ADT; de eerste [`Self::poll`] is
-    /// de nulmeting en meldt niets.
-    #[must_use]
-    pub fn new() -> Self {
-        let base = |cl: usize| {
-            (0..fwinfo::cpus())
-                .find(|&i| fwinfo::is_p_core(i) == (cl == 1))
-                .and_then(fwinfo::cpu_impl)
-                .filter(|&a| a != 0)
-                .map(|a| Pa(cluster_base(a)))
-        };
-        Self {
-            base: [base(0), base(1)],
-            last: [None, None],
-        }
-    }
-
-    /// Heeft deze node iets om te bewaken?
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.base.iter().all(Option::is_none)
-    }
-
-    /// Eén ronde: per cluster de p-state, en een regel bij een sprong.
-    pub fn poll(&mut self) {
-        for (cl, (b, last)) in self.base.iter().zip(self.last.iter_mut()).enumerate() {
-            let Some(b) = b else { continue };
-            let v = dev::read64(b.add(CL_PSTATE));
-            if v == u64::MAX {
-                continue;
-            }
-            let ps = v & PS_DESIRED;
-            if let Some(was) = *last
-                && was != ps
-            {
-                cpu::println!(
-                    "cpufreq: cluster {cl} ({}) {was} -> {ps} HOPOS_APPLE_PSTATE",
-                    if cl == 0 { "E" } else { "P" }
-                );
-            }
-            *last = Some(ps);
-        }
-    }
-}
-
-impl Default for PStateWatch {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,9 +389,6 @@ mod tests {
         assert!(arm(30_000).is_err());
         pet();
         pstate_tune(PS_DEFAULT, false, &|_| false);
-        let mut w = PStateWatch::new();
-        assert!(w.is_empty());
-        w.poll();
     }
 
     #[test]

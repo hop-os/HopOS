@@ -730,28 +730,28 @@ dependencies = [
 
 [[package]]
 name = "leancrypto"
-version = "3.2.3"
-source = "git+https://github.com/haas-software/lean.git?tag=v3.2.3#de0bbd7c6bd4c2103f5f4dd26d9c4731a3fff8eb"
+version = "3.3.0"
+source = "git+https://github.com/haas-software/lean.git?tag=v3.3.0#42c384a4b1bdf54a77727c069c14c20962e17629"
 
 [[package]]
 name = "leandhcp"
-version = "3.2.3"
-source = "git+https://github.com/haas-software/lean.git?tag=v3.2.3#de0bbd7c6bd4c2103f5f4dd26d9c4731a3fff8eb"
+version = "3.3.0"
+source = "git+https://github.com/haas-software/lean.git?tag=v3.3.0#42c384a4b1bdf54a77727c069c14c20962e17629"
 
 [[package]]
 name = "leanelf"
-version = "3.2.3"
-source = "git+https://github.com/haas-software/lean.git?tag=v3.2.3#de0bbd7c6bd4c2103f5f4dd26d9c4731a3fff8eb"
+version = "3.3.0"
+source = "git+https://github.com/haas-software/lean.git?tag=v3.3.0#42c384a4b1bdf54a77727c069c14c20962e17629"
 
 [[package]]
 name = "leanhttp"
-version = "3.2.3"
-source = "git+https://github.com/haas-software/lean.git?tag=v3.2.3#de0bbd7c6bd4c2103f5f4dd26d9c4731a3fff8eb"
+version = "3.3.0"
+source = "git+https://github.com/haas-software/lean.git?tag=v3.3.0#42c384a4b1bdf54a77727c069c14c20962e17629"
 
 [[package]]
 name = "leannet"
-version = "3.2.3"
-source = "git+https://github.com/haas-software/lean.git?tag=v3.2.3#de0bbd7c6bd4c2103f5f4dd26d9c4731a3fff8eb"
+version = "3.3.0"
+source = "git+https://github.com/haas-software/lean.git?tag=v3.3.0#42c384a4b1bdf54a77727c069c14c20962e17629"
 
 [[package]]
 name = "loc"

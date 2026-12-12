@@ -494,7 +494,15 @@ fn list_resp_wire_limit() {
 
 #[test]
 fn unknown_and_store_ops_are_not_file_calls() {
-    for op in [OP_STAT, OP_READ, OP_WRITE, OP_LIST, OP_REMOVE, OP_TRUNCATE] {
+    for op in [
+        OP_STAT,
+        OP_READ,
+        OP_WRITE,
+        OP_LIST,
+        OP_REMOVE,
+        OP_TRUNCATE,
+        OP_RENAME,
+    ] {
         assert!(is_fs_op(op));
     }
     for op in [0, 6, 8, 9, 10, 11, 14, 0x40] {
@@ -999,6 +1007,111 @@ fn a_remove_waits_until_no_io_is_running() {
     assert_eq!(d.result, Ok((4096, 4096)));
     assert!(d.out[HDR_LEN..HDR_LEN + 4096].iter().all(|&x| x == 9));
     assert_eq!(got(&rm), Some(Ok((0, 0))));
+}
+
+/// Rename vervangt een bestand en geeft diens blokken vrij: hij wacht tot
+/// er niets meer loopt, en de lees van het oude doel die liep krijgt zijn
+/// bytes heel.
+#[test]
+fn a_rename_waits_until_no_io_is_running() {
+    let (svc, con) = (Servicers::new(), FakeConsole::default());
+    let (g2, g3, fs, r) = Bench {
+        svc: &svc,
+        con: &con,
+    }
+    .up();
+    let mut f = FsActor::new(fs, &svc, &con);
+    for (p, b) in [("/v/db", 9u8), ("/v/db.scratch", 7)] {
+        on(f.handle(&mut fs_call(3, g3, OP_WRITE, p, 0, 0, &[b; 4096]))).unwrap();
+    }
+    on(f.handle(&mut fs_call(2, g2, OP_STAT, "/", 0, 0, &[]))).unwrap();
+    let (rd, rn, after) = (Reply::new(), Reply::new(), Reply::new());
+    let inbox: FsInbox<'_> = Mailbox::new();
+    send(&inbox, fs_call(3, g3, OP_READ, "/v/db", 0, 4096, &[]), &rd);
+    send(
+        &inbox,
+        fs_call(2, g2, OP_RENAME, "/v/db.scratch", 0, 0, b"/v/db"),
+        &rn,
+    );
+    send(
+        &inbox,
+        fs_call(3, g3, OP_READ, "/v/db", 0, 4096, &[]),
+        &after,
+    );
+    r.hold(Kind::Read);
+    let mut run = core::pin::pin!(f.run(&inbox));
+    spin(&mut run);
+    assert!(got(&rn).is_none(), "rename terwijl een lees liep");
+    r.release(Kind::Read);
+    spin(&mut run);
+    let d = rd.fs.try_take().unwrap();
+    assert_eq!(d.result, Ok((4096, 4096)));
+    assert!(d.out[HDR_LEN..HDR_LEN + 4096].iter().all(|&x| x == 9));
+    assert_eq!(got(&rn), Some(Ok((0, 0))));
+    // Wie na de rename leest, in de volgorde van de brievenbus, ziet het
+    // nieuwe bestand.
+    let d = after.fs.try_take().unwrap();
+    assert_eq!(d.result, Ok((4096, 4096)));
+    assert!(d.out[HDR_LEN..HDR_LEN + 4096].iter().all(|&x| x == 7));
+}
+
+/// De rename van een app: binnen de eigen root en een volume, over een
+/// bestaand bestand heen, en duurzaam na de barrière op het doel.
+#[test]
+fn rename_replaces_within_the_view_of_the_slot_and_a_sync_makes_it_durable() {
+    let svc = Servicers::new();
+    let con = FakeConsole::default();
+    let mut a = actor(&svc, &con, Obey::Exit, 64, 4);
+    crate::slots::tests::start_with_mounts(&mut a, 2, 8, 1, vec![m("/v", "/volumes/v")]).unwrap();
+    let g = svc.current(s(2)).unwrap();
+    let (fs, _) = disk(2);
+    let mut f = FsActor::new(fs, &svc, &con);
+    let mut call =
+        |op, path, n, data: &[u8]| on(f.handle(&mut fs_call(2, g, op, path, 0, n, data)));
+    call(OP_WRITE, "/v/db", 0, b"old").unwrap();
+    call(OP_WRITE, "/v/db.scratch", 0, b"newer").unwrap();
+    call(OP_WRITE, "own", 0, b"own").unwrap();
+    assert_eq!(call(OP_SYNC, "/v/db.scratch", 0, &[]), Ok((1, 0)));
+    assert_eq!(call(OP_RENAME, "/v/db.scratch", 0, b"/v/db"), Ok((0, 0)));
+    assert_eq!(call(OP_STAT, "/v/db", 0, &[]), Ok((5, 0)));
+    assert_eq!(call(OP_STAT, "/v/db.scratch", 0, &[]), Err(Error::NoEnt));
+    // Tweemaal is de bron weg; het doel blijft wat het was.
+    assert_eq!(
+        call(OP_RENAME, "/v/db.scratch", 0, b"/v/db"),
+        Err(Error::NoEnt)
+    );
+    // Van de eigen root naar het volume en terug, onder een nieuwe naam.
+    assert_eq!(call(OP_RENAME, "own", 0, b"/v/moved"), Ok((0, 0)));
+    assert_eq!(call(OP_RENAME, "/v/moved", 0, b"back"), Ok((0, 0)));
+    assert_eq!(call(OP_STAT, "/back", 0, &[]), Ok((3, 0)));
+    // Buiten het zicht, mappen, en velden die niets betekenen.
+    assert_eq!(
+        call(OP_RENAME, "back", 0, b"../slot1/x"),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        call(OP_RENAME, "../slot1/x", 0, b"back"),
+        Err(Error::Denied)
+    );
+    assert_eq!(call(OP_RENAME, "back", 0, b"/v"), Err(Error::Kind));
+    assert_eq!(call(OP_RENAME, "/v", 0, b"w"), Err(Error::Kind));
+    // Een leeg pad en `/` zijn de eigen root: een map.
+    assert_eq!(call(OP_RENAME, "back", 0, b""), Err(Error::Kind));
+    assert_eq!(call(OP_RENAME, "/", 0, b"x"), Err(Error::Kind));
+    assert_eq!(call(OP_RENAME, "back", 0, b"none/x"), Err(Error::NoEnt));
+    assert_eq!(call(OP_RENAME, "back", 1, b"x"), Err(Error::Kind));
+    assert_eq!(call(OP_SYNC, "/v/db", 0, &[]), Ok((2, 0)));
+    let disk = f.into_fs().into_disk();
+    let (restored, _) = on(Fs::mount(disk, 0, (2 << 20) / 512, 512, 1 << 20, false)).unwrap();
+    let t = LocalCell::cell(restored);
+    assert_eq!(
+        t.borrow_mut().stat(b"/volumes/v/db.scratch"),
+        Err(Error::NoEnt)
+    );
+    let mut got = [0u8; 5];
+    on(hopfs::path::read(&t, b"/volumes/v/db", 0, &mut got)).unwrap();
+    assert_eq!(&got, b"newer");
+    assert_eq!(t.borrow_mut().stat(b"/.tasks/slot2/back"), Ok((3, false)));
 }
 
 /// Twee apps die in hetzelfde bestand schrijven (een gedeeld volume): de

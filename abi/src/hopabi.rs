@@ -497,9 +497,16 @@ pub const OP_SYNC: u8 = 20;
 /// (de draadvorm in [`many`]). Idempotent, zoals [`OP_READ`]. Additief: een
 /// oude kern geeft een nette "onbekende op".
 pub const OP_READ_MANY: u8 = 21;
+/// `rename(path, data)`: het bestand `path` krijgt de naam in `data` (een
+/// pad, zoals `path`); een bestaand bestand daar wordt in dezelfde stap
+/// vervangen. `off` en `n` zijn nul. Alleen bestanden, en de map van het doel
+/// moet bestaan. Duurzaam na een [`OP_SYNC`] op het doel
+/// (docs/storage-sync.md). Additief: een oude kern geeft een nette
+/// "onbekende op".
+pub const OP_RENAME: u8 = 22;
 /// Het hoogste opnummer van deze module; de bevoegde operaties van
 /// [`crate::systemapi`] liggen erboven.
-pub const OP_MAX: u8 = OP_READ_MANY;
+pub const OP_MAX: u8 = OP_RENAME;
 
 /// Een call-status: gelukt.
 pub const STATUS_OK: u16 = 0;

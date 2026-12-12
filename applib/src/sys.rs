@@ -27,8 +27,9 @@
 //! Dit module bezit de verbinding van de client; hij gaat met de client mee.
 
 use crate::contract::{
-    HOPABI_HDR_LEN, MAX_IO_CHUNK, MAX_PAYLOAD, OP_LIST, OP_READ, OP_READ_MANY, OP_REMOVE, OP_STAT,
-    OP_SYNC, OP_TRUNCATE, OP_WRITE, STATUS_NOENT, STATUS_OK, SYS_HEADER_LEN, SYS_PORT,
+    HOPABI_HDR_LEN, MAX_IO_CHUNK, MAX_PAYLOAD, OP_LIST, OP_READ, OP_READ_MANY, OP_REMOVE,
+    OP_RENAME, OP_STAT, OP_SYNC, OP_TRUNCATE, OP_WRITE, STATUS_NOENT, STATUS_OK, SYS_HEADER_LEN,
+    SYS_PORT,
 };
 use abi::hopabi::many;
 use abi::systemapi::{Kind, decode_header, encode_header};
@@ -770,6 +771,22 @@ impl<D: Dial, T: Timer> Client<D, T> {
         }
     }
 
+    /// Geeft het bestand `from` de naam `to` in één stap; een bestaand
+    /// bestand `to` wordt daarbij vervangen (alleen bestanden, de map van
+    /// `to` moet bestaan). Duurzaam is het pas na [`Self::sync`] op `to`:
+    /// die legt de data van het bestand en de nieuwe naam samen vast, en na
+    /// een stroomuitval daarvoor staat er het oude `to` of het nieuwe, nooit
+    /// geen van beide. Geen herhaling na een verloren antwoord: of de naam
+    /// er al staat, leest de aanroeper zelf af ([`Self::stat`] op `from`).
+    /// Een oude kern weigert het opnummer.
+    pub async fn rename(&mut self, from: &str, to: &str) -> Result {
+        let req = Req {
+            data: to.as_bytes(),
+            ..Req::path(OP_RENAME, from)
+        };
+        self.call_once(req, &mut [], RPC_TIMEOUT).await.map(|_| ())
+    }
+
     /// Eén logregel over de verbinding (`KindLog`), zonder antwoord. Een
     /// fout sluit de verbinding. `log!` gaat via de outbox; dit is de weg
     /// van de Go-apps (`Logf` in de Go-SDK), en appspike toetst er de kern
@@ -991,6 +1008,27 @@ pub(crate) mod tests {
         assert_eq!(
             block_on(c.remove("/x")),
             Err(Error::NotFound { op: OP_REMOVE })
+        );
+    }
+
+    #[test]
+    fn rename_sends_the_target_as_data_and_never_repeats() {
+        let (mut c, script) = client(vec![Some(resp(1, STATUS_OK, 0, b""))]);
+        assert_eq!(block_on(c.rename("/db.scratch", "/db")), Ok(()));
+        let sent = &script.borrow().sent[0];
+        assert_eq!(sent[13], OP_RENAME);
+        assert_eq!(&sent[20..36], &[0; 16]);
+        assert_eq!(&sent[36..], b"/db.scratch/db");
+        let (mut c, script) = client(vec![None, Some(resp(2, STATUS_OK, 0, b""))]);
+        assert_eq!(
+            block_on(c.rename("/db.scratch", "/db")),
+            Err(Error::Transport(ConnError::Reset))
+        );
+        assert_eq!(script.borrow().dials, 1);
+        let (mut c, _) = client(vec![Some(resp(1, STATUS_NOENT, 0, b"gone"))]);
+        assert_eq!(
+            block_on(c.rename("/x", "/y")),
+            Err(Error::NotFound { op: OP_RENAME })
         );
     }
 

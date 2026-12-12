@@ -674,6 +674,14 @@ impl<D: BlockIo> Fs<D> {
             return Err(Error::NotEmpty);
         }
         self.node_mut(parent)?.children.remove(pos);
+        self.dirty = true;
+        self.release(idx)
+    }
+
+    /// Geeft node `idx`, al los van zijn ouder, met alles eronder terug: de
+    /// nodes meteen, de blokken pas na de volgende commit
+    /// ([`Self::drop_run`]).
+    fn release(&mut self, idx: usize) -> Result {
         let mut stack = Vec::new();
         try_push(&mut stack, idx)?;
         while let Some(i) = stack.pop() {
@@ -690,8 +698,65 @@ impl<D: BlockIo> Fs<D> {
                 self.drop_run(e.physical, e.count)?;
             }
         }
-        self.dirty = true;
         Ok(())
+    }
+
+    /// Geeft het bestand `from` de naam `to`, in één stap van de boom. Een
+    /// bestaand bestand `to` wordt daarbij vervangen: zijn blokken komen pas
+    /// vrij na de volgende commit, zoals bij [`Self::remove`]. Omdat een
+    /// commit de hele boom in één keer vastlegt, ziet een koude boot ofwel
+    /// beide namen zoals ze waren, ofwel alleen `to` met de inhoud van
+    /// `from`; nooit geen van beide en nooit een mengsel.
+    ///
+    /// Alleen bestanden: een map als `from` of `to` is [`Error::Kind`]. De
+    /// map van `to` moet bestaan (er ontstaat niets), en mag een andere zijn
+    /// dan die van `from`. Twee keer dezelfde naam verandert niets.
+    pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Result {
+        let (from, to) = (split(from)?, split(to)?);
+        let (fname, fparents) = from.split_last().ok_or(Error::BadPath)?;
+        let (tname, tparents) = to.split_last().ok_or(Error::BadPath)?;
+        let fp = self.walk(fparents, false)?;
+        let tp = self.walk(tparents, false)?;
+        if !self.node(tp)?.dir {
+            return Err(Error::Kind);
+        }
+        let fpos = self.node(fp)?.child(fname).map_err(|_| Error::NoEnt)?;
+        let at = |n: &Node, pos: usize| n.children.get(pos).map(|c| c.1).ok_or(Error::NoEnt);
+        let idx = at(self.node(fp)?, fpos)?;
+        if self.node(idx)?.dir {
+            return Err(Error::Kind);
+        }
+        match self.node(tp)?.child(tname) {
+            Ok(tpos) => {
+                let old = at(self.node(tp)?, tpos)?;
+                if old == idx {
+                    return Ok(());
+                }
+                if self.node(old)?.dir {
+                    return Err(Error::Kind);
+                }
+                if let Some(c) = self.node_mut(tp)?.children.get_mut(tpos) {
+                    c.1 = idx;
+                }
+                self.node_mut(fp)?.children.remove(fpos);
+                self.dirty = true;
+                self.release(old)
+            }
+            Err(_) => {
+                // Eerst wat kan mislukken, dan pas de boom.
+                let name = try_vec(tname)?;
+                self.node_mut(tp)?
+                    .children
+                    .try_reserve(1)
+                    .map_err(|_| Error::OutOfMemory { bytes: 64 })?;
+                self.node_mut(fp)?.children.remove(fpos);
+                let target = self.node_mut(tp)?;
+                let tpos = target.child(tname).unwrap_or_else(|p| p);
+                target.children.insert(tpos, (name, idx));
+                self.dirty = true;
+                Ok(())
+            }
+        }
     }
 
     fn joins(&self, n: usize, logical: u32, physical: u32, count: u32) -> Result<bool> {
@@ -1406,6 +1471,10 @@ mod tests {
         data: RefCell<Vec<u8>>,
         writes: RefCell<Vec<(u64, usize)>>,
         fail: Cell<bool>,
+        /// Met `snap` aan: de schijf na elke schrijf, voor een stroomuitval
+        /// op precies dat punt.
+        snap: Cell<bool>,
+        snaps: RefCell<Vec<Vec<u8>>>,
     }
 
     impl RamDisk {
@@ -1415,6 +1484,8 @@ mod tests {
                 data: RefCell::new(vec![0; bytes]),
                 writes: RefCell::new(Vec::new()),
                 fail: Cell::new(false),
+                snap: Cell::new(false),
+                snaps: RefCell::new(Vec::new()),
             }
         }
 
@@ -1449,6 +1520,9 @@ mod tests {
                 .ok_or(blkdev::Error::Io { lba })?;
             d.copy_from_slice(buf);
             self.writes.borrow_mut().push((lba, buf.len()));
+            if self.snap.get() {
+                self.snaps.borrow_mut().push(data.clone());
+            }
             Ok(())
         }
         async fn flush(&mut self) -> blkdev::Result {
@@ -1715,6 +1789,129 @@ mod tests {
         } // Stroom weg vóór de commit.
         let (g, _) = mount(&d, false);
         must_read(&g, b"old", &old);
+    }
+
+    #[test]
+    fn rename_moves_a_file_and_replaces_the_target() {
+        let d = persist_disk();
+        let (old, new) = (pattern(1 << 20, 4), pattern(3 << 20, 6));
+        let (f, _) = mount(&d, false);
+        write(&f, b"dir/db", 0, &old).unwrap();
+        write(&f, b"dir/db.scratch", 0, &new).unwrap();
+        on(commit(&f)).unwrap();
+        let n = f.borrow_mut().find(b"dir/db").unwrap();
+        let run = f.borrow().node(n).unwrap().extents[0];
+        let (count, index) = (f.borrow().count, f.borrow().index);
+        let moved = f.borrow_mut().find(b"dir/db.scratch").unwrap();
+        f.borrow_mut().rename(b"dir/db.scratch", b"dir/db").unwrap();
+        assert_eq!(f.borrow_mut().find(b"dir/db"), Ok(moved), "same node");
+        assert_eq!(f.borrow_mut().stat(b"dir/db.scratch"), Err(Error::NoEnt));
+        must_read(&f, b"dir/db", &new);
+        assert_eq!(f.borrow().count, count - 1);
+        assert_eq!(f.borrow().index, index - 1);
+        // De blokken van het vervangen bestand wachten op de commit.
+        assert_eq!(f.borrow().pending.len(), 1);
+        write(&f, b"other", 0, &pattern(4 << 20, 8)).unwrap();
+        let n = f.borrow_mut().find(b"other").unwrap();
+        for e in &f.borrow().node(n).unwrap().extents {
+            assert!(
+                !(e.physical < run.physical + run.count && run.physical < e.physical + e.count),
+                "reused the replaced file's blocks before a commit"
+            );
+        }
+        on(commit(&f)).unwrap();
+        assert!(f.borrow().pending.is_empty());
+        // Een nieuwe naam, in een andere map; de naam blijft gesorteerd.
+        f.borrow_mut().mkdir_all(b"a").unwrap();
+        f.borrow_mut().rename(b"dir/db", b"a/m").unwrap();
+        write(&f, b"a/z", 0, b"z").unwrap();
+        write(&f, b"a/b", 0, b"b").unwrap();
+        let mut names = [0u8; 16];
+        let (k, len) = f.borrow_mut().list_into(b"a", &mut names).unwrap();
+        assert_eq!((k, &names[..len]), (3, &b"b\nm\nz"[..]));
+        drop(f);
+        // Stroom weg vóór de commit van de tweede rename: de eerste staat.
+        let (g, _) = mount(&d, false);
+        must_read(&g, b"dir/db", &new);
+        assert_eq!(g.borrow_mut().stat(b"dir/db.scratch"), Err(Error::NoEnt));
+        assert_eq!(g.borrow_mut().stat(b"a/m"), Err(Error::NoEnt));
+        must_read(&g, b"other", &pattern(4 << 20, 8));
+    }
+
+    #[test]
+    fn rename_refuses_directories_and_missing_names_and_changes_nothing() {
+        let d = RamDisk::new(4096, 1 << 20);
+        let f = vol(&d);
+        write(&f, b"d/x", 0, b"x").unwrap();
+        write(&f, b"y", 0, b"y").unwrap();
+        let mut fs = f.borrow_mut();
+        fs.dirty = false;
+        assert_eq!(fs.rename(b"none", b"y"), Err(Error::NoEnt));
+        assert_eq!(fs.rename(b"y", b"none/y"), Err(Error::NoEnt));
+        assert_eq!(fs.rename(b"d", b"e"), Err(Error::Kind));
+        assert_eq!(fs.rename(b"y", b"d"), Err(Error::Kind));
+        assert_eq!(fs.rename(b"y", b"y/z"), Err(Error::Kind));
+        assert_eq!(fs.rename(b"y", b"../y"), Err(Error::BadPath));
+        assert_eq!(fs.rename(b"y", b"/"), Err(Error::BadPath));
+        assert_eq!(fs.rename(b"y", b"./y"), Ok(()));
+        assert!(
+            !fs.dirty,
+            "a refused or empty rename leaves the tree as it was"
+        );
+        assert_eq!(
+            (fs.stat(b"y"), fs.stat(b"d/x")),
+            (Ok((1, false)), Ok((1, false)))
+        );
+        assert_eq!(fs.count, 3);
+    }
+
+    /// De stroom valt weg na elke schrijf tussen een rename en het einde
+    /// van zijn commit: een koude mount ziet het oude doel (met de bron
+    /// ernaast als die al vastlag) of het nieuwe doel zonder bron. Nooit
+    /// geen van beide, nooit een mengsel. Alleen de kop van de commit, de
+    /// laatste schrijf, maakt het verschil.
+    #[test]
+    fn rename_is_old_or_new_after_a_power_cut_at_every_write() {
+        let (old, new) = (pattern(300_000, 4), pattern(500_000, 6));
+        for synced in [true, false] {
+            let d = RamDisk::new(512, 8 << 20);
+            let (f, _) = mount(&d, false);
+            write(&f, b"db", 0, &old).unwrap();
+            on(commit(&f)).unwrap();
+            write(&f, b"db.scratch", 0, &new).unwrap();
+            if synced {
+                on(commit(&f)).unwrap();
+            }
+            d.snaps.borrow_mut().push(d.data.borrow().clone());
+            d.snap.set(true);
+            f.borrow_mut().rename(b"db.scratch", b"db").unwrap();
+            // De app schrijft door: de blokken van het vervangen bestand
+            // zijn nog niet vrij, dus dit raakt het oude doel niet.
+            write(&f, b"noise", 0, &pattern(700_000, 9)).unwrap();
+            on(commit(&f)).unwrap();
+            must_read(&f, b"db", &new);
+            let snaps = d.snaps.take();
+            let last = snaps.len() - 1;
+            assert!(last > 3, "the noise and the commit wrote");
+            for (i, image) in snaps.into_iter().enumerate() {
+                let cut = RamDisk::new(512, 0);
+                *cut.data.borrow_mut() = image;
+                let (g, _) = mount(&cut, false);
+                let scratch = g.borrow_mut().stat(b"db.scratch");
+                let want = if i == last { &new } else { &old };
+                assert_eq!(
+                    g.borrow_mut().stat(b"db"),
+                    Ok((want.len() as u64, false)),
+                    "cut {i} of {last}, synced {synced}"
+                );
+                must_read(&g, b"db", want);
+                if i < last && synced {
+                    must_read(&g, b"db.scratch", &new);
+                } else {
+                    assert_eq!(scratch, Err(Error::NoEnt), "cut {i} of {last}");
+                }
+            }
+        }
     }
 
     #[test]

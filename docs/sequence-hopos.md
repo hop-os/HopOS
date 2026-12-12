@@ -906,8 +906,8 @@ Te wegen:
    - **Bevroren:** `Busy`.
    - **Per slot één call.** Lezingen mogen naast elkaar. **Waarom:** de app
      wacht toch op zijn antwoord.
-   - **Een nieuwe levensduur, `REMOVE` en `TRUNCATE`:** alleen bij een lege
-     pool. **Waarom:** ze geven nodes en blokken vrij.
+   - **Een nieuwe levensduur, `REMOVE`, `RENAME` en `TRUNCATE`:** alleen bij
+     een lege pool. **Waarom:** ze geven nodes en blokken vrij.
    - **`OP_SYNC`:** niet tijdens een vastlegging.
    - **Wat wacht, blijft vooraan, en alles erachter wacht ook.** **Waarom:**
      de volgorde van binnenkomst is de volgorde van beginnen.

@@ -67,8 +67,8 @@ use crate::slots::{Mount, Reply, Servicers, try_push};
 use crate::system::MAX_IO_CHUNK;
 use crate::{Error, Result, Slot, SlotVec};
 use abi::hopabi::{
-    HDR_LEN, OP_LIST, OP_READ, OP_READ_MANY, OP_REMOVE, OP_STAT, OP_SYNC, OP_TRUNCATE, OP_WRITE,
-    STATUS_ERROR, STATUS_OK, many,
+    HDR_LEN, OP_LIST, OP_READ, OP_READ_MANY, OP_REMOVE, OP_RENAME, OP_STAT, OP_SYNC, OP_TRUNCATE,
+    OP_WRITE, STATUS_ERROR, STATUS_OK, many,
 };
 use alloc::vec::Vec;
 use bounded::BoundedVec;
@@ -102,7 +102,15 @@ pub const COMMIT_EVERY: Duration = Duration::from_secs(10);
 pub const fn is_fs_op(op: u8) -> bool {
     matches!(
         op,
-        OP_STAT | OP_READ | OP_WRITE | OP_LIST | OP_REMOVE | OP_TRUNCATE | OP_SYNC | OP_READ_MANY
+        OP_STAT
+            | OP_READ
+            | OP_WRITE
+            | OP_LIST
+            | OP_REMOVE
+            | OP_TRUNCATE
+            | OP_SYNC
+            | OP_READ_MANY
+            | OP_RENAME
     )
 }
 
@@ -484,9 +492,9 @@ pub async fn read_file<'a>(
 /// - **OP_SYNC is een barrière plus een echte Flush**: de eerdere calls van
 ///   dat slot zijn terug (de regel hierboven), dan legt hij de boom vast of
 ///   flusht hij; één vastlegging tegelijk.
-/// - **Eén schrijver per bestand**, en remove, truncate, het klaarzetten
-///   van een nieuwe levensduur en de flip-bevriezing alleen als er niets
-///   anders loopt (ze geven blokken en nodes vrij).
+/// - **Eén schrijver per bestand**, en remove, rename, truncate, het
+///   klaarzetten van een nieuwe levensduur en de flip-bevriezing alleen als
+///   er niets anders loopt (ze geven blokken en nodes vrij).
 ///
 /// Wat niet mag, wacht vooraan in de rij (de volgende in de brievenbus
 /// wacht erachter): zo blijft de volgorde van binnenkomst de volgorde van
@@ -957,7 +965,7 @@ impl<L: Console> Desk<'_, L> {
             && seen.prepared != Some(c.generation)
             && !self.svc.root_kept(c.slot, c.generation);
         let wait = busy
-            || ((fresh || matches!(c.op, OP_REMOVE | OP_TRUNCATE)) && !idle)
+            || ((fresh || matches!(c.op, OP_REMOVE | OP_RENAME | OP_TRUNCATE)) && !idle)
             || (c.op == OP_SYNC && self.committing);
         if wait {
             return Admit::Wait(FsEnvelope {
@@ -1238,6 +1246,10 @@ impl<L: Console> Desk<'_, L> {
         }
         self.prepare(t, c.slot, c.generation)?;
         let volume = self.resolve_call(c)?;
+        if c.op == OP_RENAME {
+            self.rename(t, c)?;
+            return Ok((Work::Done(0, 0), volume));
+        }
         let p = self.path.as_bytes();
         let mut fs = t.borrow_mut();
         let work = match c.op {
@@ -1326,6 +1338,22 @@ impl<L: Console> Desk<'_, L> {
             _ => return Err(Error::Kind),
         };
         Ok((work, volume))
+    }
+
+    /// [`OP_RENAME`]: de bron staat al in `self.path`, het doel is de data
+    /// van de call en gaat door dezelfde resolutie (de eigen root of een
+    /// volume; een `..` is een weigering). De eigen root en een volume zelf
+    /// zijn mappen, dus geen bron en geen doel ([`Fs::rename`]).
+    fn rename<D: BlockIo>(&mut self, t: &Tree<D>, c: &FsCall) -> Result {
+        if c.off != 0 || c.n != 0 {
+            return Err(Error::Kind);
+        }
+        let app_to = c.buf.get(c.data.clone()).ok_or(Error::Corrupt { at: 0 })?;
+        let mut to = PathBuf::new();
+        self.svc
+            .with_mounts(c.slot, |m| resolve(c.slot, m, app_to, &mut to).map(|_| ()))
+            .ok_or(Error::Denied)??;
+        t.borrow_mut().rename(self.path.as_bytes(), to.as_bytes())
     }
 
     /// Het synchrone deel van een lezing voor de kern: de node en de maat.

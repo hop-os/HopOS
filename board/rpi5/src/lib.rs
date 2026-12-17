@@ -11,6 +11,9 @@
 //! DMA-loopback-eis), de PHY-reset via RP1-GPIO32, autonegotiatie, de GEM,
 //! en de interrupt: RP1-MSI-X naar de MIP naar GIC-SPI 128+n.
 //!
+//! Opslag: de NVMe op de externe PCIe x1 (pcie1), op dezelfde manier
+//! helemaal van ons (nvme.rs); alleen als de DTB de poort aan zet.
+//!
 //! LET OP de C1-stepping: de BCM2712 C1 heeft een interconnect-deadlock
 //! onder PCIe-inbound-DMA (OLD/docs/v1/archief/bcm2712-c1-erratum.md): een
 //! stille totale freeze bij aanhoudend RX-verkeer plus fabric-breed werk
@@ -30,6 +33,7 @@
 )]
 
 use board::Error;
+use board_raspi::DiskCtx;
 use board_raspi::driver_gicv2::Gic;
 use board_raspi::map::{self, L2, Tables};
 use board_raspi::{NicCtx, Raspi, Soc};
@@ -38,9 +42,12 @@ use cpu::irq::{Line, Trigger};
 use dev::Pa;
 use driver_brcmpcie::{EpBar, InWin, OutWin, Rc};
 use driver_gem::Gem;
+use driver_nvme::{Nvme, pci::Pci};
 use driver_pcie::{self as pcie, Bdf, Config as _};
 use driver_pl011::Pl011;
 
+// De NVMe op pcie1 (nvme.rs): de schijf onder hopfs.
+pub mod nvme;
 // De twee xHCI's in de RP1 (usb.rs): hun hosts alleen met de bouwsteen
 // `usb`, hun halt bij de overname altijd.
 mod usb;
@@ -102,6 +109,8 @@ pub type Machine = Rpi5;
 
 impl Soc for Bcm2712 {
     type Nic = Gem;
+    /// De NVMe op pcie1, het hele device.
+    type Disk = Nvme<Pci>;
     const NAME: &'static str = "rpi5";
     const SOC: &'static str = "BCM2712";
     const MAC_FALLBACK: u8 = 0x05;
@@ -143,6 +152,10 @@ impl Soc for Bcm2712 {
                 None,
             ],
         })
+    }
+
+    fn probe_disk(ctx: &DiskCtx) -> Result<Option<Nvme<Pci>>, Error> {
+        nvme::probe(ctx)
     }
 
     fn probe_nic(ctx: &NicCtx) -> Result<Option<Gem>, Error> {
@@ -198,6 +211,30 @@ impl Soc for Bcm2712 {
             "net: gem up, link pending (autoneg), RX and TX done on INTID {id} (RP1 MSI-X via the MIP)"
         );
         Ok(Some(nic))
+    }
+}
+
+/// Is het gedeelde RESCAL-blok in dit kernleven al gekalibreerd? Eén keer,
+/// vóór de eerste bridge (`driver_brcmpcie::rescal`; Linux deelt de reset
+/// tussen de controllers en vuurt hem ook één keer): wie het eerst een RC
+/// opzet doet het, pcie1 voor de schijf als de DTB hem aan zet, anders
+/// pcie2 voor de RP1 zoals altijd.
+static RESCAL_DONE: AtomicBool = AtomicBool::new(false);
+
+/// Het RESCAL-blok voor de volgende bring-up: 0 als het al gedaan is.
+pub(crate) fn rescal_base() -> u64 {
+    if RESCAL_DONE.load(Relaxed) {
+        0
+    } else {
+        PCIE_RESCAL
+    }
+}
+
+/// Noteert de uitkomst van een bring-up die met [`rescal_base`] begon:
+/// alles behalve "RESCAL bevestigde niet" is een gekalibreerd blok.
+pub(crate) fn rescal_seen(up: &Result<(), driver_brcmpcie::Error>) {
+    if !matches!(up, Err(driver_brcmpcie::Error::Rescal)) {
+        RESCAL_DONE.store(true, Relaxed);
     }
 }
 
@@ -331,8 +368,11 @@ fn rp1_link(now: fn() -> u64) -> Result<Rc, Error> {
             val: 0x101_0000,
         },
     ];
-    // SAFETY: PCIE_RESCAL is het gedeelde RESCAL-blok (Device-gigabyte 64).
-    unsafe { rc.bring_up(PCIE_RESCAL, RP1_ID, &bars) }.map_err(|e| {
+    // SAFETY: PCIE_RESCAL is het gedeelde RESCAL-blok (Device-gigabyte 64);
+    // 0 als de schijf-probe het in dit kernleven al kalibreerde.
+    let up = unsafe { rc.bring_up(rescal_base(), RP1_ID, &bars) };
+    rescal_seen(&up);
+    up.map_err(|e| {
         cpu::println!("net: {e}");
         Error::Nic("rp1: PCIe bring-up failed")
     })?;
@@ -499,22 +539,30 @@ mod arch {
     //! De vaste tabellen van de Pi 5, als data in het image.
     //!
     //! - niveau 1: gigabyte 0 via een eigen niveau-2-tabel; 64 en 65 (de
-    //!   SoC-peripherals op 0x10_0000_0000: PCIe, MIP, GIC, UART, mailbox)
-    //!   en 124 (het RP1-venster op 0x1f_0000_0000) als Device-blokken; de
-    //!   rest leeg tot `discover` er DRAM bij zet;
-    //! - gigabyte 0: als de Pi 4 (`board_raspi::map`), op het bufferstuk
-    //!   van de GEM na: zijn framebuffers (`driver_gem::BUF_OFF`, 0x1420_0000
-    //!   tot 0x1460_0000) zijn Normal-WB en XN, de driver veegt ze; de
-    //!   descriptors eronder en de rest van de DMA-regio blijven NC.
-    use board_raspi::map::{DMA, MB2, NET_DMA};
+    //!   SoC-peripherals op 0x10_0000_0000: PCIe, MIP, GIC, UART, mailbox),
+    //!   110 (het begin van het 32-bit-venster van pcie1 op
+    //!   0x1b_8000_0000: de BAR's van de NVMe) en 124 (het RP1-venster op
+    //!   0x1f_0000_0000) als Device-blokken; de rest leeg tot `discover` er
+    //!   DRAM bij zet;
+    //! - gigabyte 0: als de Pi 4 (`board_raspi::map`), op twee stukken van
+    //!   de DMA-regio na die Normal-WB en XN zijn omdat hun driver ze zelf
+    //!   veegt: de framebuffers van de GEM (`driver_gem::BUF_OFF`,
+    //!   0x1420_0000 tot 0x1460_0000) en het datablok van de NVMe
+    //!   (`driver_nvme::DATA_OFF` in het schijf-stuk, 0x14E0_0000 tot
+    //!   0x1500_0000). De descriptors, de queues en de rest blijven NC.
+    use board_raspi::map::{BLK_DMA, DMA, MB2, NET_DMA};
     use dev::Pa;
 
     /// De NC-blokken van de DMA-regio vóór het bufferstuk van de GEM.
     pub(super) const NC_LO: u64 = (NET_DMA.base + driver_gem::BUF_OFF - DMA.base) / MB2;
     /// Het bufferstuk van de GEM, Normal-WB.
     pub(super) const BUF_BLOCKS: u64 = driver_gem::BUF_BLOCK / MB2;
-    /// De NC-blokken erna: de rest van de NIC-helft, mailbox en USB.
-    pub(super) const NC_HI: u64 = DMA.size / MB2 - NC_LO - BUF_BLOCKS;
+    /// De NC-blokken erna: de rest van de NIC-helft, mailbox, USB en de
+    /// queues van de NVMe.
+    pub(super) const NC_MID: u64 =
+        (BLK_DMA.base + driver_nvme::DATA_OFF - DMA.base) / MB2 - NC_LO - BUF_BLOCKS;
+    /// Het datablok van de NVMe, Normal-WB.
+    pub(super) const DISK_BLOCKS: u64 = driver_nvme::DATA_SIZE / MB2;
 
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     core::arch::global_asm!(
@@ -527,7 +575,9 @@ __boot_ttbr0:
     .fill 63, 8, 0
     .quad {d64}
     .quad {d65}
-    .fill 58, 8, 0
+    .fill 44, 8, 0
+    .quad {d110}
+    .fill 13, 8, 0
     .quad {d124}
     .fill 387, 8, 0
 
@@ -551,8 +601,12 @@ __pi_l2_gb0:
     .quad {wb_xn} + (blk * 0x200000)
     .set blk, blk + 1
     .endr
-    .rept {nc_hi}
+    .rept {nc_mid}
     .quad {nc} + (blk * 0x200000)
+    .set blk, blk + 1
+    .endr
+    .rept {disk_blocks}
+    .quad {wb_xn} + (blk * 0x200000)
     .set blk, blk + 1
     .endr
     .fill 344, 8, 0
@@ -563,9 +617,11 @@ __pi_l2_gb0:
         wb_xn = const cpu::boot::block(0, cpu::boot::ATTR_NORMAL) | cpu::boot::xn(false),
         nc_lo = const NC_LO,
         buf_blocks = const BUF_BLOCKS,
-        nc_hi = const NC_HI,
+        nc_mid = const NC_MID,
+        disk_blocks = const DISK_BLOCKS,
         d64 = const cpu::boot::block(64 << 30, cpu::boot::ATTR_DEVICE),
         d65 = const cpu::boot::block(65 << 30, cpu::boot::ATTR_DEVICE),
+        d110 = const cpu::boot::block(110 << 30, cpu::boot::ATTR_DEVICE),
         d124 = const cpu::boot::block(124 << 30, cpu::boot::ATTR_DEVICE),
     );
 
@@ -580,13 +636,25 @@ __pi_l2_gb0:
         assert!(driver_gem::BUF_OFF.is_multiple_of(MB2));
         assert!(driver_gem::BUF_BLOCK.is_multiple_of(MB2));
         assert!(driver_gem::BUF_OFF + driver_gem::BUF_BLOCK <= NET_DMA.size);
-        assert!(NET_DMA.base >= DMA.base && NC_LO + BUF_BLOCKS + NC_HI == 8);
+        assert!(NET_DMA.base >= DMA.base);
+        // Het schijf-stuk: precies wat de NVMe-driver vraagt, het datablok
+        // als laatste hele blokken van de regio.
+        assert!(BLK_DMA.size == driver_nvme::DMA_NEED);
+        assert!(driver_nvme::DATA_OFF.is_multiple_of(MB2));
+        assert!(
+            BLK_DMA.base + driver_nvme::DATA_OFF + driver_nvme::DATA_SIZE == DMA.base + DMA.size
+        );
+        assert!(NC_LO + BUF_BLOCKS + NC_MID + DISK_BLOCKS == DMA.size / MB2);
         assert!(FIXED_END == 168 * MB2);
         assert!(super::PCIE2.0 >> 30 == 64 && super::MIP.0 >> 30 == 64);
         assert!(super::UART10.0 >> 30 == 65 && super::GIC.0 >> 30 == 65);
         assert!(super::VCMAIL.0 >> 30 == 65);
         assert!(super::RNG200.0 >> 30 == 65 && super::PM.0 >> 30 == 65);
         assert!(super::RP1 >> 30 == 124);
+        // pcie1: de RC en MIP1 bij de andere peripherals, zijn venster in
+        // een eigen gigabyte die er helemaal in past.
+        assert!(super::nvme::PCIE1.0 >> 30 == 64 && super::nvme::MIP1.0 >> 30 == 64);
+        assert!(super::nvme::MEM_CPU == 110 << 30 && super::nvme::MEM_SIZE == 1 << 30);
     };
 
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
@@ -615,7 +683,20 @@ mod tests {
     /// van de DMA-regio (NC).
     #[test]
     fn the_gem_buffers_are_blocks_161_and_162() {
-        assert_eq!((arch::NC_LO, arch::BUF_BLOCKS, arch::NC_HI), (1, 2, 5));
+        assert_eq!(
+            (
+                arch::NC_LO,
+                arch::BUF_BLOCKS,
+                arch::NC_MID,
+                arch::DISK_BLOCKS
+            ),
+            (1, 2, 4, 1)
+        );
+        // Blok 166 draagt de queues van de NVMe (NC), 167 zijn datablok.
+        assert_eq!(
+            (board_raspi::map::BLK_DMA.base + driver_nvme::DATA_OFF) / board_raspi::map::MB2,
+            128 + 32 + arch::NC_LO + arch::BUF_BLOCKS + arch::NC_MID
+        );
         assert_eq!(
             (board_raspi::map::NET_DMA.base + driver_gem::BUF_OFF) / board_raspi::map::MB2,
             128 + 32 + arch::NC_LO

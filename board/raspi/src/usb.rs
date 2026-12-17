@@ -28,6 +28,8 @@ const _: () = {
     assert!(USB_DMA.base.0 >= VCMAIL_BUF + driver_vcmail::BUFFER_BYTES as u64);
     assert!(USB_DMA.base.0 >= DMA.base + abi::layout::NET_DMA_SIZE);
     assert!(USB_DMA.base.0 + USB_DMA.size <= DMA.base + DMA.size);
+    // Het schijf-stuk ligt erboven.
+    assert!(USB_DMA.base.0 + USB_DMA.size <= crate::map::BLK_DMA.base);
     assert!(USB_DMA.base.0.is_multiple_of(0x20_0000));
 };
 

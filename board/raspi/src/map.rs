@@ -22,7 +22,9 @@
 //!   Device: de app-cores lezen ze op EL2 met de MMU uit (Go: `NodeCtrlPA`
 //!   0x1000_0000, `CagePA` 0x1200_0000).
 //! - 0x1400_0000 tot 0x1500_0000: de DMA-regio, Normal non-cacheable: de
-//!   NIC-helft onderin (Go: `NetDMAPA`), de mailbox-buffer erboven.
+//!   NIC-helft onderin (Go: `NetDMAPA`), de mailbox-buffer erboven, dan
+//!   het USB-stuk en bovenin het schijf-stuk ([`BLK_DMA`]: de NVMe van de
+//!   Pi 5).
 //! - daarboven: DRAM voor de pool, gemapt uit de DTB bij `discover`.
 //!
 //! Waarom de kaart van de rest uit de DTB komt en niet vast staat: een Pi
@@ -71,6 +73,13 @@ pub const NET_DMA: Region = Region::new(0x1400_0000, 0x0080_0000);
 /// De property-buffer van de VideoCore-mailbox: in de DMA-regio, dus
 /// ongecachet, en onder de 1 GB die de VideoCore ziet.
 pub const VCMAIL_BUF: u64 = 0x1480_0000;
+/// Het schijf-stuk: de bovenste 4 MB van de DMA-regio, boven het USB-stuk
+/// (`usb::USB_DMA`). Twee blokken van 2 MB, de indeling van `driver-nvme`:
+/// onderin de queues en de PRP-lijsten (non-cacheable), bovenin het
+/// datablok, dat het board cacheable mag mappen (de Pi 5 doet dat in zijn
+/// vaste tabel). Onder 1 GB zoals de rest van de regio; een Pi zonder
+/// schijf laat het liggen.
+pub const BLK_DMA: Region = Region::new(0x14C0_0000, 0x0040_0000);
 /// Alles onder dit adres staat vast in de tabellen en is nooit pool.
 pub const FIXED_END: u64 = 0x1500_0000;
 
@@ -81,7 +90,10 @@ const _: () = {
     assert!(DMA.base + DMA.size == FIXED_END);
     assert!(NET_DMA.size == abi::layout::NET_DMA_SIZE);
     assert!(VCMAIL_BUF >= NET_DMA.base + NET_DMA.size);
-    assert!(VCMAIL_BUF + driver_vcmail::BUFFER_BYTES as u64 <= DMA.base + DMA.size);
+    assert!(VCMAIL_BUF + driver_vcmail::BUFFER_BYTES as u64 <= BLK_DMA.base);
+    assert!(BLK_DMA.base >= NET_DMA.base + NET_DMA.size);
+    assert!(BLK_DMA.base + BLK_DMA.size == DMA.base + DMA.size);
+    assert!(BLK_DMA.base.is_multiple_of(MB2) && BLK_DMA.size.is_multiple_of(MB2));
     assert!(BOOT_SCRATCH_PA + 0x3000 + 0x4_0000 <= STAGE_HDR_PA && STAGE_HDR_PA + 8 <= STAGE_PA);
     assert!(DTB_PA >= LOADER.base && STAGE_PA < LOADER.base + LOADER.size);
     assert!(FIXED_END.is_multiple_of(MB2));

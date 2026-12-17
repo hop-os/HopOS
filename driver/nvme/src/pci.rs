@@ -21,7 +21,7 @@
 
 use super::{
     ADM_GET_FEATURES, CC_EN, CC_IOCQES, CC_IOSQES, COMMAND_TIMEOUT_NS, Cmd, DB, Error, Nvme,
-    Q_ENTRIES, Result,
+    Q_ENTRIES, Result, Window,
 };
 use core::convert::Infallible;
 use dev::Pa;
@@ -110,6 +110,37 @@ impl Nvme<Pci> {
         n.create_io_queues()?;
         n.started = true;
         Ok(n)
+    }
+
+    /// Zet het venster van het blokcontract: `blocks` blokken van de schijf
+    /// vanaf `first`, in plaats van de hele namespace. Voor een schijf waar
+    /// de machine ook van boot (de CM5: de partitietabel en de bootpartitie
+    /// vooraan, hopfs in zijn eigen partitie erachter, `fw::mbr`). Hetzelfde
+    /// venster als dat van de ANS na macOS: LBA 0 van het contract is blok
+    /// `first`, [`sectors`](Nvme::sectors) is de maat van het venster, en
+    /// een schrijf erbuiten weigert de core (de invariant van [`Nvme`]).
+    /// Lezen met [`read_at`](Nvme::read_at) mag de hele schijf (de tabel).
+    ///
+    /// Vóór het eerste verzoek van het blokcontract, in de probe: het
+    /// venster verschuift wat LBA 0 is.
+    pub fn set_window(&mut self, first: u64, blocks: u64) -> Result {
+        self.ready()?;
+        let ok = blocks != 0
+            && first
+                .checked_add(blocks)
+                .is_some_and(|end| end <= self.blocks);
+        if !ok {
+            return Err(Error::BadWindow {
+                first,
+                blocks,
+                usable_first: 0,
+                usable_last: self.blocks.saturating_sub(1),
+            });
+        }
+        // INVARIANT: het venster ligt binnen de namespace, hierboven
+        // getoetst.
+        self.window = Some(Window { first, blocks });
+        Ok(())
     }
 
     /// De zelftest van de lijn: één admin-opdracht zonder data (Get
@@ -255,6 +286,78 @@ mod tests {
             assert!((dma + 0x18000..dma + crate::DATA_OFF).contains(&big.prp2));
             let two = c.log.iter().find(|e| e.nlb == 16).unwrap();
             assert!(two.prp2 >= dma + crate::DATA_OFF);
+        });
+    }
+
+    /// Een schijf met een bootpartitie vooraan: het venster begint
+    /// erachter. LBA 0 van het contract is het eerste blok van het
+    /// venster, de maat is die van het venster, de blokken ervoor blijven
+    /// zoals ze waren (ook na een schrijf op LBA 0 en een op de laatste
+    /// LBA), en de core weigert elke schrijf die onder of over het venster
+    /// zou vallen. Lezen mag overal: zo leest het board de tabel.
+    #[test]
+    fn a_window_keeps_every_write_behind_the_boot_partition() {
+        const FIRST: u64 = 1024;
+        const BLOCKS: u64 = 4096 - FIRST;
+        let (_m, n) = new(1023, 9);
+        let mut n = n.unwrap();
+        with(|c| c.disk.fill(0xb0));
+        assert_eq!(blkdev::Disk::sectors(&n), 4096, "the whole namespace");
+        // Een venster buiten de schijf, of leeg, komt er niet.
+        for (first, blocks) in [(FIRST, BLOCKS + 1), (4096, 1), (0, 0), (u64::MAX, 2)] {
+            assert!(
+                matches!(n.set_window(first, blocks), Err(Error::BadWindow { .. })),
+                "{first}+{blocks}"
+            );
+        }
+        n.set_window(FIRST, BLOCKS).unwrap();
+        assert_eq!(blkdev::Disk::sectors(&n), BLOCKS);
+        // Blok 0 (de tabel) lezen mag, buiten het venster.
+        let mut table = [0u8; 512];
+        n.read_at(0, &mut table).unwrap();
+        assert_eq!(table, [0xb0; 512]);
+        // De core weigert een schrijf onder het venster, eroverheen aan
+        // het begin, en voorbij het einde.
+        for (block, len) in [(0, 512), (FIRST - 1, 512), (FIRST - 1, 1024), (4095, 1024)] {
+            let r = n.start_write(block, &vec![0xee; len], 0);
+            assert!(
+                matches!(
+                    r,
+                    Err(Error::OutsideWindow {
+                        first: FIRST,
+                        blocks: BLOCKS,
+                        ..
+                    })
+                ),
+                "{len} bytes at block {block}: {r:?}"
+            );
+        }
+        with(|c| c.log.clear());
+        let q = blkdev::Queue::new(&mut n, Spin);
+        let mut io = &q;
+        block_on(io.write(0, &[0x11; 4096])).unwrap();
+        block_on(io.write(BLOCKS - 1, &[0x22; 512])).unwrap();
+        // Het contract kent niets voorbij het venster.
+        assert!(block_on(io.write(BLOCKS, &[0x33; 512])).is_err());
+        assert!(block_on(io.write(BLOCKS - 1, &[0x33; 1024])).is_err());
+        let mut back = [0u8; 4096];
+        block_on(io.read(0, &mut back)).unwrap();
+        assert_eq!(back, [0x11; 4096]);
+        drop(q);
+        with(|c| {
+            // Elke schrijf die de controller zag, lag in het venster.
+            let writes: Vec<(u64, u32)> = c
+                .log
+                .iter()
+                .filter(|e| e.opc == crate::IO_WRITE)
+                .map(|e| (e.at, e.nlb))
+                .collect();
+            assert_eq!(writes, [(FIRST, 8), (4095, 1)]);
+            let at = |b: u64| (b as usize) << 9;
+            assert!(c.disk[..at(FIRST)].iter().all(|&b| b == 0xb0), "below");
+            assert!(c.disk[at(FIRST)..at(FIRST + 8)].iter().all(|&b| b == 0x11));
+            assert!(c.disk[at(FIRST + 8)..at(4095)].iter().all(|&b| b == 0xb0));
+            assert!(c.disk[at(4095)..].iter().all(|&b| b == 0x22));
         });
     }
 

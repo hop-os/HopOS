@@ -426,7 +426,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                 usable_last,
             } => write!(
                 f,
-                "window {first}+{blocks} outside the usable GPT range {usable_first}..{usable_last}"
+                "window {first}+{blocks} outside the usable range {usable_first}..{usable_last}"
             ),
         }
     }
@@ -572,7 +572,8 @@ impl Inflight {
 }
 
 /// Het deel van de schijf dat het blokcontract ziet, in blokken: bij PCI
-/// het hele device, bij de ANS het venster na macOS.
+/// het hele device (of de hopfs-partitie van een schijf waar de machine
+/// ook van boot, `pci::Nvme::set_window`), bij de ANS het venster na macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Window {
     first: u64,
@@ -1566,7 +1567,8 @@ impl<T: Transport> Nvme<T> {
 }
 
 /// Het blokcontract van `blkdev` over het venster: LBA's van 512 bytes,
-/// LBA 0 is het eerste blok van het venster (bij PCI: van de namespace).
+/// LBA 0 is het eerste blok van het venster (bij PCI: van de namespace,
+/// tenzij het board een venster zette).
 /// Bij blokken van 4 KB moet een verzoek op een blok beginnen en eindigen;
 /// hopfs schrijft in blokken van 4 KB vanaf LBA 0, dus dat doet hij altijd.
 /// Een verzoek dat dat niet doet, of buiten het venster valt, is

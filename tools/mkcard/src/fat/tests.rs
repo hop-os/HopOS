@@ -14,6 +14,70 @@ fn card(size_mb: usize, start: usize) -> Card {
         start,
         label: "boot".to_owned(),
         vol_entry: false,
+        hopfs: None,
+    }
+}
+
+/// Het image van een schijf waar de machine van boot en hopfs op woont:
+/// de tweede entry merkt het stuk van hopfs, op de eerste hele MiB achter
+/// de bootpartitie, en de kern (`fw::mbr`) leest er precies dat venster
+/// uit. De rest van het image is byte voor byte dat zonder `-hopfs`.
+#[test]
+fn the_hopfs_partition_is_what_the_kernel_reads() {
+    use fw::mbr::{Place, hopfs_window};
+    let plain = build(&card(64, 8192), &[], vec![file("config.txt", 100)]).unwrap();
+    let secs = plain.len() / SECTOR - 8192;
+    let first = (8192 + secs).next_multiple_of(2048);
+    assert!(first >= 8192 + secs && first.is_multiple_of(2048));
+    let disk = 500_118_192;
+    for (h, blocks) in [
+        (Hopfs::Rest, disk - first as u64),
+        (Hopfs::Mb(1024), 1024 * 2048),
+    ] {
+        let c = Card {
+            hopfs: Some(h),
+            ..card(64, 8192)
+        };
+        let img = build(&c, &[], vec![file("config.txt", 100)]).unwrap();
+        assert_eq!(
+            img.len(),
+            plain.len(),
+            "the image ends at the boot partition"
+        );
+        assert_eq!(
+            hopfs_window(&img[..512], disk),
+            Ok(Place::Window {
+                first: first as u64,
+                blocks
+            })
+        );
+        // De bootpartitie is de eerste entry, actief en FAT; de rest van
+        // het image is ongewijzigd.
+        let t = fw::mbr::parse(&img[..512]).unwrap();
+        assert_eq!(t[0].map(|p| (p.kind, p.first)), Some((0x0C, 8192)));
+        assert_eq!(t[1].map(|p| p.kind), Some(fw::mbr::TYPE_HOPFS));
+        assert_eq!(HOPFS_TYPE, fw::mbr::TYPE_HOPFS);
+        assert_eq!(HOPFS_REST as u32, fw::mbr::REST);
+        assert_eq!(img[..462], plain[..462]);
+        assert_eq!(img[478..], plain[478..]);
+    }
+    // Zonder `-hopfs` blijft de tweede sleuf leeg: de kern neemt dan de
+    // hele schijf, zoals altijd.
+    assert!(plain[462..510].iter().all(|&b| b == 0));
+    assert_eq!(
+        hopfs_window(&plain[..512], disk),
+        Ok(Place::Whole(fw::mbr::Whole::NoHopfsPart))
+    );
+    // Een maat van 0 MB, of een die geen MBR telt, is geen image.
+    for h in [Hopfs::Mb(0), Hopfs::Mb(4 << 20)] {
+        let c = Card {
+            hopfs: Some(h),
+            ..card(64, 8192)
+        };
+        assert!(matches!(
+            build(&c, &[], vec![file("a", 1)]),
+            Err(Error::Hopfs { .. })
+        ));
     }
 }
 

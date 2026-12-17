@@ -68,6 +68,14 @@ pub(crate) enum Error {
         /// De start-LBA.
         start: usize,
     },
+    /// De hopfs-partitie past niet in een MBR: een maat van 0 MB, of een
+    /// start of maat boven 32 bits.
+    Hopfs {
+        /// De start-LBA van de bootpartitie.
+        start: usize,
+        /// De bootpartitie in MB.
+        size_mb: usize,
+    },
     /// Een raw blob ligt over de MBR.
     RawOverMbr {
         /// Het bestand.
@@ -136,6 +144,10 @@ impl fmt::Display for Error {
                 f,
                 "-size {size_mb} at -start {start} does not fit a 32-bit MBR"
             ),
+            Self::Hopfs { start, size_mb } => write!(
+                f,
+                "-hopfs: no room in a 32-bit MBR behind the {size_mb} MB partition at -start {start} (or a size of 0)"
+            ),
             Self::RawOverMbr { name, off } => {
                 write!(f, "raw blob {name} at {off} overlaps the MBR")
             }
@@ -178,6 +190,52 @@ pub(crate) struct Card {
     /// Het label ook als root-entry (de mountnaam). Niet voor de LicheeRV:
     /// de BROM-parser is niet van ons.
     pub(crate) vol_entry: bool,
+    /// Een tweede MBR-entry achter de bootpartitie die het stuk van hopfs
+    /// merkt (`-hopfs`): voor een schijf waar de machine van boot én waar
+    /// hopfs op woont (de NVMe van een CM5). De kern leest hem met
+    /// `fw::mbr` en schrijft nooit onder zijn start.
+    pub(crate) hopfs: Option<Hopfs>,
+}
+
+/// De maat van de hopfs-partitie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hopfs {
+    /// Tot het einde van de schijf waar het image op landt: de entry
+    /// draagt de maat [`HOPFS_REST`], de kern klemt op de schijf.
+    Rest,
+    /// Zoveel MB.
+    Mb(usize),
+}
+
+/// Het partitietype van hopfs (`fw::mbr::TYPE_HOPFS`: "Non-FS data").
+pub(crate) const HOPFS_TYPE: u8 = 0xDA;
+/// De maat die "de rest van de schijf" betekent (`fw::mbr::REST`).
+pub(crate) const HOPFS_REST: usize = 0xFFFF_FFFF;
+/// De hopfs-partitie begint op een hele MiB achter de bootpartitie.
+const HOPFS_ALIGN: usize = (1 << 20) / SECTOR;
+
+/// De entry van de hopfs-partitie voor een bootpartitie van `secs`
+/// sectoren op `start`: zijn eerste LBA en zijn maat in sectoren.
+pub(crate) fn hopfs_entry(card: &Card, secs: usize) -> Result<Option<(usize, usize)>> {
+    let Some(h) = card.hopfs else {
+        return Ok(None);
+    };
+    let bad = Error::Hopfs {
+        start: card.start,
+        size_mb: card.size_mb,
+    };
+    let first = (card.start + secs)
+        .checked_next_multiple_of(HOPFS_ALIGN)
+        .filter(|f| u32::try_from(*f).is_ok())
+        .ok_or(bad.clone())?;
+    let size = match h {
+        Hopfs::Rest => HOPFS_REST,
+        Hopfs::Mb(mb) => mb
+            .checked_mul(HOPFS_ALIGN)
+            .filter(|s| *s != 0 && *s < HOPFS_REST)
+            .ok_or(bad)?,
+    };
+    Ok(Some((first, size)))
 }
 
 /// Een blob die raw op een vast byte-offset vóór de partitie landt: wat
@@ -281,8 +339,12 @@ pub(crate) fn build(card: &Card, raws: &[Blob], files: Vec<File>) -> Result<Vec<
         .and_then(|s| s.checked_mul(SECTOR))
         .ok_or(too_large)?;
     let root = tree(files)?;
+    let hopfs = hopfs_entry(card, geo.secs)?;
     let mut img = vec![0; total];
     write_mbr(&mut img, card.start, geo.secs);
+    if let Some((first, size)) = hopfs {
+        write_hopfs_entry(&mut img, first, size);
+    }
     let part_off = card.start * SECTOR;
     for r in raws {
         if r.off < SECTOR {
@@ -359,6 +421,19 @@ fn write_mbr(img: &mut [u8], start: usize, secs: usize) {
     put32(e, 12, secs);
     img[510] = 0x55;
     img[511] = 0xAA;
+}
+
+/// Zet de tweede entry: de hopfs-partitie (type 0xDA, niet actief, de
+/// CHS-velden op "kijk naar LBA"). Het image zelf eindigt bij de
+/// bootpartitie: het stuk van hopfs is van de schijf, niet van het image,
+/// en wat er al stond blijft staan.
+fn write_hopfs_entry(img: &mut [u8], first: usize, size: usize) {
+    let e = &mut img[462..478];
+    e[4] = HOPFS_TYPE;
+    e[1..4].copy_from_slice(&[0xFE, 0xFF, 0xFF]);
+    e[5..8].copy_from_slice(&[0xFE, 0xFF, 0xFF]);
+    put32(e, 8, first);
+    put32(e, 12, size);
 }
 
 /// Bouwt de bootsector, de FAT's, de rootdirectory, de subdirectories en

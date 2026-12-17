@@ -210,6 +210,7 @@ mod tests {
             start: 8192,
             label: "bootfs".to_owned(),
             vol_entry: true,
+            hopfs: None,
         }
     }
 

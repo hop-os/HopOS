@@ -775,6 +775,9 @@ version = "3.3.3"
 [[package]]
 name = "mkcard"
 version = "3.3.3"
+dependencies = [
+ "fw",
+]
 
 [[package]]
 name = "net"

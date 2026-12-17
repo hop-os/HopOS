@@ -10,8 +10,9 @@
 //! constanten ernaast):
 //!
 //! - de RC op 0x10_0011_0000, bridge-reset 43 in dezelfde SW_INIT-bank als
-//!   pcie2, het gedeelde RESCAL-blok; geen klok en geen voeding in de DT
-//!   (de FFC draagt 5 V zodra de Pi aan staat);
+//!   pcie2, het gedeelde RESCAL-blok; geen klok. Voeding: op de Pi 5 geen
+//!   in de DT (de FFC draagt 5 V zodra de Pi aan staat); op de CM5 een
+//!   regulator achter RP1-GPIO28 (`pcie1_3v3`, [`power_on`]);
 //! - outbound: CPU 0x1b_8000_0000 is PCIe 0x8000_0000 (32-bit, niet
 //!   prefetchable; de DT geeft 2 GiB, wij gebruiken de eerste, die de
 //!   vaste tabel als Device mapt). Daar komen de BAR's van de schijf;
@@ -33,6 +34,18 @@
 //! regel, of zonder iets op de connector, is er geen schijf en loopt de
 //! boot door zoals voorheen: geen link is één regel en een geparkeerde
 //! poort, na de 300 ms die de training krijgt.
+//!
+//! De volgorde: eerst de RP1-link (`rp1_up`: precies de bring-up van
+//! `probe_nic`, alleen eerder, dus RESCAL vóór pcie2 zoals het bewezen
+//! is), dan pcie1. De CM5 heeft de RP1 nodig vóór de schijf (zijn voeding
+//! hangt aan een RP1-GPIO); de Pi 5 volgt dezelfde weg, zodat er één is.
+//!
+//! Waar hopfs woont ([`settle`]): op de hele schijf, zoals op elk board,
+//! tenzij blok 0 een MBR draagt met een hopfs-partitie (`fw::mbr`, het
+//! image van `tools/mkcard -hopfs`). Dan is de schijf ook het bootmedium
+//! (een CM5 zonder eMMC en zonder kaartslot), en ziet het blokcontract
+//! alleen die partitie: de driver weigert elke schrijf eronder
+//! (`Nvme::set_window`, het venster van de ANS op de M4).
 //!
 //! NIET OP IJZER GEZIEN (17-12): alles hieronder is op de host bewezen
 //! tegen nep-registerblokken en een nep-configruimte. De checklist voor de
@@ -375,12 +388,125 @@ unsafe fn diag<C: Config>(c: &C, k: &Claimed, m: &Msix, mem_off: u64, mip: Pa) -
 /// opslag (`blkdev::Queue`) slaapt erop.
 static NVME_BELL: Signal = Signal::new();
 
-/// De schijf van de Pi 5 (`Soc::probe_disk`): de NVMe op pcie1, als de
-/// poort in de DTB aan staat en er een hangt. `Ok(None)` = geen schijf
-/// (poort uit, geen link, of iets anders dan een NVMe); een schijf die er
-/// is maar niet opkomt is [`Error::Disk`], een schijf zonder lijn
+/// `PCIE_PWR_EN` van de CM5: RP1-GPIO28, de enable van de 3,3 V van de M.2
+/// (DT `pcie1_3v3`: `regulator-fixed`, `enable-active-high`, `gpio =
+/// <&rp1_gpio 28>`, `startup-delay-us = <20000>`). Op de CM5 MINIMA hangt
+/// hij aan de EN van de AP3441 met 100 k naar massa: zonder ons staat de
+/// schijf uit. Op de Pi 5 is GPIO28 iets anders (`PCIE_RP1_WAKE`) en
+/// blijven we eraf.
+pub const PCIE_PWR_EN: u32 = 28;
+/// Hoe lang de voeding staat voor PERST# los mag (PCIe CEM T_PVPERL,
+/// ruim boven de 20 ms van de regulator).
+const POWER_STABLE_NS: u64 = 100_000_000;
+
+/// Staat RP1-GPIO `pin` al als software-output hoog (funcsel sys_rio, OE
+/// en OUT gezet)? Zo liet de bootloader hem achter als hij van deze schijf
+/// bootte.
+pub(crate) fn rp1_gpio_is_high_at(rp1: u64, pin: u32) -> bool {
+    let (bank, off) = match pin {
+        34.. => (2u64, pin - 34),
+        28.. => (1, pin - 28),
+        _ => (0, pin),
+    };
+    let io = Pa(rp1 + 0xd_0000 + bank * 0x4000);
+    let rio = Pa(rp1 + 0xe_0000 + bank * 0x4000);
+    let bit = 1 << off;
+    dev::read32(io.add(u64::from(off) * 8 + 4)) & 0x1f == 5
+        && dev::read32(rio) & bit != 0
+        && dev::read32(rio.add(4)) & bit != 0
+}
+
+/// Zet RP1-GPIO `pin` hoog als software-output zonder dat hij onderweg
+/// loslaat: eerst het niveau en de output-enable in de RIO (de SET-aliassen
+/// op +0x2000), dan pas de pad en de funcsel naar die RIO. Een pin die al
+/// hoog gedreven werd (door een andere functie of een override van de
+/// bootloader) valt zo niet even terug op de pull-down van het board: op de
+/// voeding van een schijf is dat een stroomdip.
+pub(crate) fn rp1_gpio_raise_at(rp1: u64, pin: u32) {
+    let (bank, off) = match pin {
+        34.. => (2u64, pin - 34),
+        28.. => (1, pin - 28),
+        _ => (0, pin),
+    };
+    let io = Pa(rp1 + 0xd_0000 + bank * 0x4000);
+    let rio = Pa(rp1 + 0xe_0000 + bank * 0x4000);
+    let pads = Pa(rp1 + 0xf_0000 + bank * 0x4000);
+    let o = u64::from(off);
+    dev::write32(rio.add(0x2000), 1 << off);
+    dev::write32(rio.add(0x2000 + 4), 1 << off);
+    let pad = pads.add(4 + o * 4);
+    dev::write32(pad, dev::read32(pad) & !(1 << 7));
+    dev::write32(io.add(o * 8 + 4), 5);
+    dev::mb();
+}
+
+/// De voeding van de M.2 van een CM5 aan, via de getrainde RP1-link. Stond
+/// hij al aan (de bootloader bootte van deze schijf en de RP1 hield zijn
+/// GPIO's door de bring-up heen), dan niets; anders hoog en de wachttijd
+/// tot de voeding staat. Geeft of hij al aan stond.
+///
+/// # Safety
+///
+/// Het peripheral-venster van de RP1 op `rp1` is bereikbaar: de RP1-link
+/// is getraind en BAR1 staat op PCIe 0 (`rp1_link`).
+unsafe fn power_on(rp1: u64, now: fn() -> u64) -> bool {
+    if rp1_gpio_is_high_at(rp1, PCIE_PWR_EN) {
+        return true;
+    }
+    rp1_gpio_raise_at(rp1, PCIE_PWR_EN);
+    dev::delay(now, POWER_STABLE_NS);
+    false
+}
+
+/// Waar hopfs op deze schijf woont, uit zijn blok 0 (`fw::mbr`): de hele
+/// schijf, of het venster van zijn hopfs-partitie als de schijf ook het
+/// bootmedium is. Een hopfs-partitie die niet klopt is een fout, nooit de
+/// hele schijf.
+fn settle(disk: &mut Nvme<Pci>) -> Result<(), Error> {
+    use fw::mbr::{Place, Whole};
+    let mut block = [0u8; 4096];
+    let bs = usize::try_from(disk.block_size()).unwrap_or(usize::MAX);
+    let Some(b0) = block.get_mut(..bs) else {
+        return Err(Error::Disk("NVMe block size above 4096"));
+    };
+    disk.read_at(0, b0).map_err(|e| {
+        cpu::println!("disk: block 0 could not be read: {e} HOPOS_NVME_FAIL");
+        Error::Disk("the partition table could not be read")
+    })?;
+    match fw::mbr::hopfs_window(b0, disk.blocks()) {
+        Ok(Place::Whole(Whole::NoTable)) => cpu::println!(
+            "disk: no partition table on block 0: hopfs takes the whole disk HOPOS_NVME_WHOLE"
+        ),
+        Ok(Place::Whole(Whole::NoHopfsPart)) => cpu::println!(
+            "disk: a partition table without a hopfs partition (type 0xda): hopfs takes the WHOLE disk, the table and what it described go HOPOS_NVME_WHOLE"
+        ),
+        Ok(Place::Window { first, blocks }) => {
+            disk.set_window(first, blocks).map_err(|e| {
+                cpu::println!("disk: {e} HOPOS_NVME_FAIL");
+                Error::Disk("the hopfs partition does not fit the disk")
+            })?;
+            cpu::println!(
+                "disk: boot disk: hopfs lives in its partition (type 0xda), blocks {first}..{} ({} MiB); nothing below block {first} is written HOPOS_NVME_WINDOW",
+                first + blocks - 1,
+                (blocks * disk.block_size()) >> 20
+            );
+        }
+        Err(e) => {
+            cpu::println!("disk: {e}: hopfs does not fall back to the whole disk HOPOS_NVME_FAIL");
+            return Err(Error::Disk(
+                "the hopfs partition on the boot disk is unusable",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// De schijf van de Pi 5 en de CM5 (`Soc::probe_disk`): de NVMe op pcie1,
+/// als de poort in de DTB aan staat en er een hangt. `Ok(None)` = geen
+/// schijf (poort uit, geen link, of iets anders dan een NVMe); een schijf
+/// die er is maar niet opkomt is [`Error::Disk`], een schijf zonder lijn
 /// [`Error::Irq`] (docs/besluiten.md O3).
-pub(crate) fn probe(ctx: &DiskCtx) -> Result<Option<Nvme<Pci>>, Error> {
+pub(crate) fn probe(ctx: &DiskCtx, cm5: bool) -> Result<Option<Nvme<Pci>>, Error> {
     match board_raspi::device_enabled_at(PCIE_COMPAT, PCIE1.0) {
         Some(true) => {}
         Some(false) => {
@@ -397,10 +523,9 @@ pub(crate) fn probe(ctx: &DiskCtx) -> Result<Option<Nvme<Pci>>, Error> {
             return Ok(None);
         }
     }
-    // De RP1-link van een vorige kern eerst stil, zoals `probe_nic` het
-    // straks zou doen: RESCAL (hieronder, vóór de eerste bridge) liep tot nu
-    // toe altijd met pcie2 al stil, en dat blijft zo. Koud doet dit niets.
-    crate::rp1_quiesce(ctx.now);
+    // De eigen link van een vorige eigenaar eerst stil, nu de schijf nog
+    // staat zoals die hem liet (de RP1-bring-up hieronder kan op een CM5 de
+    // voeding van de M.2 even loslaten).
     let port = Port::PI5;
     // SAFETY: PCIE1 en de SW_INIT-bank zijn BCM2712-blokken in de
     // Device-gigabyte 64 van de vaste tabel.
@@ -409,6 +534,32 @@ pub(crate) fn probe(ctx: &DiskCtx) -> Result<Option<Nvme<Pci>>, Error> {
         cpu::println!(
             "disk: the pcie1 link was up from the previous owner (a flip, or the bootloader booting from NVMe): bus mastering off and PERST# held before the bring-up HOPOS_PCIE1_QUIESCE"
         );
+    }
+    // Eerst de RP1-link, precies zoals `probe_nic` hem opbrengt (die vindt
+    // hem straks staan): de vorige eigenaar stil, RESCAL, pcie2. Zo blijft
+    // de bewezen volgorde van de RP1-keten wat hij was, en heeft de CM5
+    // zijn GPIO vóór de schijf. Komt de RP1 niet op, dan zegt `probe_nic`
+    // het straks nog eens; pcie1 gaat door (RESCAL neemt hij dan zelf).
+    let rp1 = crate::rp1_up(ctx.now);
+    if let Err(e) = &rp1 {
+        cpu::println!("disk: the RP1 link did not come up before pcie1 ({e})");
+    }
+    if cm5 {
+        match rp1 {
+            // SAFETY: `rp1_up` trainde de link en zette BAR1 op PCIe 0.
+            Ok(_) => match unsafe { power_on(crate::RP1, ctx.now) } {
+                true => cpu::println!(
+                    "disk: M.2 power was already on (PCIE_PWR_EN, RP1 GPIO{PCIE_PWR_EN}) HOPOS_NVME_POWER"
+                ),
+                false => cpu::println!(
+                    "disk: M.2 power on (PCIE_PWR_EN, RP1 GPIO{PCIE_PWR_EN} driven high), waited {} ms HOPOS_NVME_POWER",
+                    POWER_STABLE_NS / 1_000_000
+                ),
+            },
+            Err(_) => cpu::println!(
+                "disk: PCIE_PWR_EN (RP1 GPIO{PCIE_PWR_EN}) cannot be driven without the RP1: the M.2 has power only if the bootloader left it on HOPOS_NVME_POWER"
+            ),
+        }
     }
     let t0 = (ctx.now)();
     let ms = || (ctx.now)().saturating_sub(t0) / 1_000_000;
@@ -497,6 +648,7 @@ pub(crate) fn probe(ctx: &DiskCtx) -> Result<Option<Nvme<Pci>>, Error> {
         disk.block_size(),
         disk.max_transfer()
     );
+    settle(&mut disk)?;
     let (us, vectors) = wire_line(&port, &rc, &k, &mut disk).map_err(|why| {
         cpu::println!(
             "disk: nvme at {} has no line: {why} HOPOS_NVME_IRQ",

@@ -1,0 +1,25 @@
+Firmware voor de Raspberry Pi Compute Module 5 (image/cm5.sh). Zoals de
+Pi 5: geen start*.elf (de firmware zit in de EEPROM), de armstub van de
+EEPROM (TF-A BL31) levert PSCI, en zonder passende DTB weigert hij te
+booten. De bootloader kiest de DTB zelf op de module: met eMMC de eerste,
+zonder (CM5 Lite) de tweede; beide gaan op de bootpartitie. Ze zijn van de
+D0-stepping, dus er hoort geen bcm2712d0-overlay bij.
+
+  bcm2712-rpi-cm5-cm5io.dtb    raspberrypi/firmware boot/ (opgehaald 17-12-2026);
+  bcm2712-rpi-cm5l-cm5io.dtb   bron in raspberrypi/linux (GPL-2.0)
+
+sha256:
+  a60798b1cbf0ba8ef206d499f10eacb004b63e9f5f181a64681349dd1e36ce83  bcm2712-rpi-cm5-cm5io.dtb
+  ff79a7889a5ede71d177e09caa0b5a0665dfc552eed83a3e93fec179f398874c  bcm2712-rpi-cm5l-cm5io.dtb
+
+De naam zegt "cm5io" (het IO-board van Raspberry Pi): dat is de naam waar
+de bootloader om vraagt, ook op een andere carrier. Wat HopOS eruit leest
+(geheugen, pcie1, MIP1, de PHY, de voeding van de M.2) is van de module.
+
+board/rpi5/testdata/cm5l-4gb.dtb is de tweede blob met wat de bootloader
+erin zet op een module van 4 GB: /memory op twee banken (0 tot 0x3fc00000,
+1 GB tot 4 GB), de staging in /chosen (0x0f200000 tot 0x0f600000) en pcie1
+op "okay" (dtparam=pciex1). Gebouwd met dtc uit de gedecompileerde blob;
+de getallen van /memory zijn de vorm van de Pi 5, niet op ijzer gelezen.
+
+Debug-UART: op de module zelf, niet op de connectoren (docs/boards-pi.md).

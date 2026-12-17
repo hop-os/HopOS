@@ -89,7 +89,34 @@ const fn lo(v: u64) -> u32 {
 /// RP1-poort.
 #[test]
 fn the_plan_is_the_device_tree_on_the_card() {
-    let dtb: &[u8] = include_bytes!("../../../../image/firmware/rpi5/bcm2712-rpi-5-b.dtb");
+    let pi5: &[u8] = include_bytes!("../../../../image/firmware/rpi5/bcm2712-rpi-5-b.dtb");
+    let cm5: &[u8] = include_bytes!("../../../../image/firmware/cm5/bcm2712-rpi-cm5-cm5io.dtb");
+    let cm5l: &[u8] = include_bytes!("../../../../image/firmware/cm5/bcm2712-rpi-cm5l-cm5io.dtb");
+    for dtb in [pi5, cm5, cm5l] {
+        plan_matches(dtb);
+    }
+    // De Pi 5 zegt `brcm,clkreq-mode = "safe"`. De CM5 zegt niets (Linux'
+    // "default": L1-substates mogen); wij houden ook daar "safe" aan, de
+    // stand zonder energiebesparing die van CLKREQ# niets vraagt.
+    assert!(pi5.windows(5).any(|w| w == b"safe\0"));
+    // De CM5 heeft wat de Pi 5 niet heeft: de voeding van de M.2 als
+    // regulator achter RP1-GPIO28, actief hoog, 20 ms tot hij staat.
+    let has = |dtb: &[u8], s: &[u8]| dtb.windows(s.len()).any(|w| w == s);
+    for dtb in [cm5, cm5l] {
+        assert!(has(dtb, b"pcie1-3v3\0") && has(dtb, b"vpcie3v3-supply\0"));
+        assert!(has(dtb, b"PCIE_PWR_EN\0FAN_TACH\0"));
+        assert!(has_cells(dtb, &[PCIE_PWR_EN, 0]));
+        assert!(has_cells(dtb, &[20_000]));
+        const { assert!(POWER_STABLE_NS >= 20_000_000) };
+        // GPIO28 is de 29e naam van de RP1: 28 namen ervoor.
+        let names = b"ID_SDA\0ID_SCL\0GPIO2\0";
+        assert!(has(dtb, names));
+    }
+    assert!(!has(pi5, b"pcie1-3v3\0") && has(pi5, b"PCIE_RP1_WAKE\0"));
+}
+
+/// Eén DTB tegen het plan.
+fn plan_matches(dtb: &[u8]) {
     let f = fw::fdt::Fdt::new(dtb).unwrap();
     // De RP1-poort staat aan, pcie1 pas met de dtparam, pcie0 nooit.
     assert_eq!(f.enabled_at(PCIE_COMPAT, crate::PCIE2.0), Some(true));
@@ -148,10 +175,9 @@ fn the_plan_is_the_device_tree_on_the_card() {
         ]
     ));
     assert!(has_cells(dtb, &[0, MIP1_FIRST_SPI, 1, 8]));
-    // brcm,fifo-qos-map = <3 3 3 3> en brcm,clkreq-mode = "safe".
+    // brcm,fifo-qos-map = <3 3 3 3>.
     assert!(dtb.windows(4).any(|w| w == [3, 3, 3, 3]));
     assert_eq!(FIFO_QOS, 0x3333);
-    assert!(dtb.windows(5).any(|w| w == b"safe\0"));
 }
 
 /// Linux `irq-bcm2712-mip.c`: hwirq = n + msi-offset is de MSI-data, en

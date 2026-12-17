@@ -1,6 +1,10 @@
 //! Een Broadcom-STB PCIe-root-complex: de BCM2712-variant (Raspberry Pi 5:
 //! pcie0/1/2, waarvan pcie2 naar de RP1 met de netwerkcontroller gaat en
 //! pcie1 naar de FFC voor M.2/NVMe), en de BCM2711-variant (Pi 4: de VL805).
+//! Wat pcie1 anders wil dan pcie2 (de device tree van de Pi 5:
+//! `brcm,fifo-qos-map` in plaats van `brcm,vdm-qos-map`, en
+//! `brcm,clkreq-mode = "safe"`) kiest het board met [`Rc::with_qos`] en
+//! [`Rc::with_safe_clkreq`]; zonder die keuze is een `Rc` de RP1-poort.
 //!
 //! GEMETEN 10-07 (probe5): de Pi 5-firmware traint GEEN enkele PCIe-link:
 //! PHYLINKUP=0, DL_ACTIVE=0, alle reads door het venster geven 0xdeaddead.
@@ -73,6 +77,8 @@ pub mod off {
     pub const RC_TL_VDM_CTL1: u64 = 0x0a0c;
     /// RC_TL_VDM_CTL0: VDM_ENABLED|IGNORETAG|IGNOREVNDRID [18:16].
     pub const RC_TL_VDM_CTL0: u64 = 0x0a20;
+    /// PRIV1_ROOT_CAP: L1SS_MODE [7:3].
+    pub const CFG_ROOT_CAP: u64 = 0x04f8;
     /// MISC_CTRL.
     pub const MISC_CTRL: u64 = 0x4008;
     /// Outbound window 0: PCIe-adres laag (+ 8 per window).
@@ -105,6 +111,11 @@ pub mod off {
     pub const MISC_RC_BAR4_LO: u64 = 0x40d4;
     /// UBUS-remap van RC-BAR 4..
     pub const MISC_UBUS_BAR4_RMP: u64 = 0x410c;
+    /// De AXI-QoS per vulgraad van de inbound-FIFO, voor traffic class 7
+    /// (class `n` staat op [`MISC_TC_QOS_MAP0`] - 4n).
+    pub const MISC_TC_QOS_MAP7: u64 = 0x4144;
+    /// Hetzelfde voor traffic class 0.
+    pub const MISC_TC_QOS_MAP0: u64 = 0x4160;
     /// VDM-prioriteit naar AXI-QoS (hoog).
     pub const MISC_VDM_QOS_HI: u64 = 0x4164;
     /// VDM-prioriteit naar AXI-QoS (laag).
@@ -142,6 +153,11 @@ const MISC_CTRL_SCB0_SHIFT: u32 = 27;
 const MISC_CTRL_SCB0_MASK: u32 = 0x1f << MISC_CTRL_SCB0_SHIFT;
 /// Command-register van de endpoint: bus-mastering (PCI 3.0 §6.2.2).
 const CMD_BUS_MASTER: u32 = 1 << 2;
+/// MISC_CTRL_1: VDM's sturen de AXI-QoS.
+const CTRL1_EN_VDM_QOS: u32 = 1 << 5;
+/// PRIV1_ROOT_CAP: het veld L1SS_MODE, en de waarde "geen L1-substates".
+const ROOT_CAP_L1SS_MASK: u32 = 0xf8;
+const ROOT_CAP_NO_L1SS: u32 = 2 << 3;
 
 const RGR1_PERST: u32 = 1 << 0;
 const RGR1_BRIDGE_RST: u32 = 1 << 1;
@@ -155,6 +171,21 @@ pub enum Soc {
     Bcm2712,
     /// Pi 4: oudere kaart, geen RESCAL, geen MDIO-PLL.
     Bcm2711,
+}
+
+/// Hoe een BCM2712-RC zijn inbound-verkeer een AXI-prioriteit geeft
+/// (Linux `brcm_pcie_post_setup_bcm2712`): de device tree kiest per poort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Qos {
+    /// `brcm,vdm-qos-map`: de endpoint stuurt zelf zijn prioriteit met
+    /// vendor-defined messages; het woord is de afbeelding van de acht
+    /// prioriteiten (de RP1: 0xbbaa_9888).
+    Vdm(u32),
+    /// `brcm,fifo-qos-map`: de prioriteit volgt de vulgraad van de
+    /// inbound-FIFO, een nibble per kwart, voor elke traffic class
+    /// dezelfde; VDM-ontvangst uit. Voor een endpoint zonder VDM's (pcie1
+    /// van de Pi 5: 0x3333).
+    Fifo(u32),
 }
 
 /// Eén inbound-window: PCIe-adres naar CPU/DRAM. `size` is een macht van
@@ -348,6 +379,8 @@ pub struct Rc {
     out: OutWin,
     inb: [Option<InWin>; MAX_IN],
     now: fn() -> u64,
+    qos: Qos,
+    clkreq_safe: bool,
 }
 
 impl Rc {
@@ -383,7 +416,28 @@ impl Rc {
             out,
             inb,
             now,
+            qos: Qos::Vdm(0xbbaa_9888),
+            clkreq_safe: false,
         }
+    }
+
+    /// Dezelfde RC met een andere QoS-keuze dan die van de RP1-poort
+    /// (alleen de BCM2712 heeft er een).
+    #[must_use]
+    pub const fn with_qos(mut self, qos: Qos) -> Self {
+        self.qos = qos;
+        self
+    }
+
+    /// Dezelfde RC in Linux' `brcm,clkreq-mode = "safe"`: na de training
+    /// drijft de RC de refclk onvoorwaardelijk en adverteert hij geen
+    /// L1-substates. Voor een poort waarvan CLKREQ# niet tot de endpoint
+    /// hoeft te lopen (de FFC van pcie1: een M.2-adapter mag hem laten
+    /// hangen).
+    #[must_use]
+    pub const fn with_safe_clkreq(mut self) -> Self {
+        self.clkreq_safe = true;
+        self
     }
 
     fn r(&self, o: u64) -> &'static Reg<u32> {
@@ -539,15 +593,28 @@ impl Rc {
             // op Linux' referentiewaarde 15.
             axi.update(|v| (v & !0x3f) | 15);
         }
-        // VDM-QoS AAN: de Pi 5-DT eist dit voor de RP1-poort
-        // (brcm,vdm-qos-map = 0xbbaa9888). De RP1 stuurt QoS-VDM's zodra
-        // zijn FIFO's vollopen, precies het sustained-RX-moment; met
-        // VDM-receptie uit landen die op een dove RC (13-07, delta 2).
-        self.r(off::MISC_VDM_QOS_HI).write(0xbbaa_9888);
-        self.r(off::MISC_VDM_QOS_LO).write(0xbbaa_9888);
-        self.r(off::RC_TL_VDM_CTL1).write(0);
-        self.r(off::RC_TL_VDM_CTL0).update(|v| v | 0x7_0000);
-        self.r(off::MISC_CTRL1).update(|v| v | (1 << 5));
+        match self.qos {
+            // VDM-QoS AAN: de Pi 5-DT eist dit voor de RP1-poort
+            // (brcm,vdm-qos-map = 0xbbaa9888). De RP1 stuurt QoS-VDM's
+            // zodra zijn FIFO's vollopen, precies het sustained-RX-moment;
+            // met VDM-receptie uit landen die op een dove RC (13-07,
+            // delta 2).
+            Qos::Vdm(map) => {
+                self.r(off::MISC_VDM_QOS_HI).write(map);
+                self.r(off::MISC_VDM_QOS_LO).write(map);
+                self.r(off::RC_TL_VDM_CTL1).write(0);
+                self.r(off::RC_TL_VDM_CTL0).update(|v| v | 0x7_0000);
+                self.r(off::MISC_CTRL1).update(|v| v | CTRL1_EN_VDM_QOS);
+            }
+            // De backpressure-modus van Linux: VDM-ontvangst uit, en voor
+            // elk van de acht traffic classes dezelfde afbeelding.
+            Qos::Fifo(map) => {
+                self.r(off::MISC_CTRL1).update(|v| v & !CTRL1_EN_VDM_QOS);
+                for tc in 0..8 {
+                    self.r(off::MISC_TC_QOS_MAP0 - 4 * tc).write(map);
+                }
+            }
+        }
     }
 
     /// Schrijft een intern PHY-register (port [19:16], regad [15:0]) en wacht
@@ -579,7 +646,22 @@ impl Rc {
             let l = self.link_status();
             l.0 && l.1
         });
-        self.link_status()
+        let link = self.link_status();
+        if self.clkreq_safe && link.0 && link.1 {
+            self.clkreq_safe_mode();
+        }
+        link
+    }
+
+    /// Linux `brcm_config_clkreq` in de stand "safe", na de training: de
+    /// refclk-override aan (de RC drijft de klok, wat CLKREQ# ook zegt), en
+    /// L1-substates niet geadverteerd: een endpoint die L1.x in mag met een
+    /// CLKREQ# die nergens heen gaat, is een dode link.
+    fn clkreq_safe_mode(&self) {
+        self.r(self.hard_debug())
+            .update(|v| v | HD_REFCLK_OVRD_OUT | HD_REFCLK_OVRD_EN);
+        self.r(off::CFG_ROOT_CAP)
+            .update(|v| (v & !ROOT_CAP_L1SS_MASK) | ROOT_CAP_NO_L1SS);
     }
 
     /// PHYLINKUP en DL_ACTIVE.
@@ -709,6 +791,17 @@ impl Rc {
         // Wat al onderweg was, komt nog aan; er vertrekt niets nieuws meer.
         dev::delay(self.now, 1_000_000);
         self.perst(true);
+    }
+
+    /// Zet een poort waar niets (bruikbaars) achter hangt weer stil, Linux'
+    /// `brcm_pcie_turn_off` na een link die niet kwam: PERST# vast en de
+    /// SerDes terug in IDDQ. De bridge zelf blijft uit reset (Linux op de
+    /// BCM2712: `CFG_QUIRK_AVOID_BRIDGE_SHUTDOWN`). Raakt de configruimte
+    /// van de endpoint niet aan, dus mag ook zonder link.
+    pub fn park(&self) {
+        self.perst(true);
+        self.r(self.hard_debug()).update(|v| v | HD_SERDES_IDDQ);
+        dev::mb();
     }
 
     /// Het rauwe MISC_CTRL (diagnose: SCB0_SIZE staat in [31:27]).

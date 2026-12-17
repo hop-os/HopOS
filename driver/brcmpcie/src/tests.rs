@@ -101,6 +101,145 @@ fn setup_programs_windows_ubus_and_the_pll() {
     assert_eq!(dev::read32(bp.add(off::MISC_WIN0_BASE_HI)), 0x1f);
 }
 
+/// pcie1 van de Pi 5 zoals zijn device tree hem wil: het 32-bit-venster op
+/// PCIe 0x8000_0000, al het DRAM op PCIe 0x10_0000_0000, MIP1 als
+/// MSI-doel, de FIFO-QoS in plaats van VDM's, en na de training de
+/// refclk-override van de stand "safe".
+fn pcie1(base: Pa, sw: Pa) -> Rc {
+    let inb = [
+        Some(InWin {
+            pcie: 0x10_0000_0000,
+            cpu: 0,
+            size: 0x10_0000_0000,
+        }),
+        Some(InWin {
+            pcie: 0xff_ffff_f000,
+            cpu: 0x10_0013_1000,
+            size: 0x1000,
+        }),
+        None,
+        None,
+    ];
+    let out = OutWin {
+        cpu: 0x1b_8000_0000,
+        pcie: 0x8000_0000,
+        size: 0x4000_0000,
+    };
+    // SAFETY: de blokken leven de hele test.
+    unsafe { Rc::new(Soc::Bcm2712, base, sw, 43, 2, out, inb, ticking) }
+        .with_qos(Qos::Fifo(0x3333))
+        .with_safe_clkreq()
+}
+
+#[test]
+fn pcie1_gets_its_own_windows_fifo_qos_and_no_vdm() {
+    let mut b = block(MMIO_SIZE);
+    let mut sw = block(0x100);
+    let (bp, sp) = (pa(&mut b), pa(&mut sw));
+    dev::write32(bp.add(off::MISC_PCIE_STATUS), STATUS_RC_MODE);
+    // Wat een vorige eigenaar liet staan: VDM-QoS aan.
+    dev::write32(bp.add(off::MISC_CTRL1), CTRL1_EN_VDM_QOS | 1);
+    let r = pcie1(bp, sp);
+    assert!(r.setup());
+    // Bridge-reset van id 43: bank 1 (+0x18), SET dan CLEAR (+4), bit 11.
+    assert_eq!(dev::read32(sp.add(0x18)), 1 << 11);
+    assert_eq!(dev::read32(sp.add(0x1c)), 1 << 11);
+    // RC-BAR 1: DRAM op PCIe 0x10_0000_0000, 64 GB, remap naar CPU 0.
+    assert_eq!(dev::read32(bp.add(0x402c)), 21);
+    assert_eq!(dev::read32(bp.add(0x4030)), 0x10);
+    assert_eq!(dev::read32(bp.add(0x40ac)), 1);
+    assert_eq!(dev::read32(bp.add(0x40b0)), 0);
+    // RC-BAR 2: het MSI-venster, remap naar MIP1 (0x10_0013_1000).
+    assert_eq!(dev::read32(bp.add(0x4034)), 0xffff_f000 | 0x1c);
+    assert_eq!(dev::read32(bp.add(0x4038)), 0xff);
+    assert_eq!(dev::read32(bp.add(0x40b4)), 0x0013_1001);
+    assert_eq!(dev::read32(bp.add(0x40b8)), 0x10);
+    // RC-BAR 3 blijft uit.
+    assert_eq!(dev::read32(bp.add(0x403c)), 0);
+    // Outbound: CPU 0x1b_8000_0000 tot 0x1b_bfff_ffff naar PCIe 0x8000_0000.
+    assert_eq!(dev::read32(bp.add(off::MISC_WIN0_LO)), 0x8000_0000);
+    assert_eq!(dev::read32(bp.add(off::MISC_WIN0_HI)), 0);
+    assert_eq!(
+        dev::read32(bp.add(off::MISC_WIN0_BASE_LIMIT)),
+        (0x800 << 4) | (0xbff << 20)
+    );
+    assert_eq!(dev::read32(bp.add(off::MISC_WIN0_BASE_HI)), 0x1b);
+    assert_eq!(dev::read32(bp.add(off::MISC_WIN0_LIMIT_HI)), 0x1b);
+    // De FIFO-QoS op alle acht traffic classes, VDM-ontvangst uit en de
+    // VDM-registers onaangeroerd.
+    for tc in 0..8 {
+        assert_eq!(dev::read32(bp.add(off::MISC_TC_QOS_MAP0 - 4 * tc)), 0x3333);
+    }
+    assert_eq!(off::MISC_TC_QOS_MAP0 - 4 * 7, off::MISC_TC_QOS_MAP7);
+    assert_eq!(dev::read32(bp.add(off::MISC_CTRL1)), 1);
+    assert_eq!(dev::read32(bp.add(off::MISC_VDM_QOS_HI)), 0);
+    assert_eq!(dev::read32(bp.add(off::MISC_VDM_QOS_LO)), 0);
+    assert_eq!(dev::read32(bp.add(off::RC_TL_VDM_CTL0)), 0);
+    // De PLL en de rest van de BCM2712-setup zijn die van elke poort.
+    assert_eq!(dev::read32(bp.add(off::CFG_PHY_CTL15)) & 0xff, 0x12);
+    assert_eq!(dev::read32(bp.add(off::MISC_CTRL)) & 0x30_0000, 0x10_0000);
+}
+
+#[test]
+fn safe_clkreq_comes_after_the_training_and_only_with_a_link() {
+    let mut b = block(MMIO_SIZE);
+    let mut sw = block(0x100);
+    let (bp, sp) = (pa(&mut b), pa(&mut sw));
+    let all = HD_CLKREQ_DEBUG | HD_REFCLK_OVRD_EN | HD_REFCLK_OVRD_OUT | HD_L1SS_ENABLE;
+    // Geen link: de training begint met alle CLKREQ-bits uit, en daar
+    // blijft het bij.
+    dev::write32(bp.add(off::MISC_PCIE_STATUS), STATUS_RC_MODE);
+    dev::write32(bp.add(off::HARD_DEBUG), all);
+    dev::write32(bp.add(off::CFG_ROOT_CAP), 0xff);
+    let r = pcie1(bp, sp);
+    assert_eq!(r.start_link(), (false, false));
+    assert_eq!(dev::read32(bp.add(off::HARD_DEBUG)), 0);
+    assert_eq!(dev::read32(bp.add(off::CFG_ROOT_CAP)), 0xff);
+    // Met een link: de refclk-override aan, L1SS_MODE op 2, de rest van
+    // het register onaangeroerd.
+    dev::write32(
+        bp.add(off::MISC_PCIE_STATUS),
+        STATUS_RC_MODE | STATUS_PHY_LINK_UP | STATUS_DL_ACTIVE,
+    );
+    dev::write32(bp.add(off::HARD_DEBUG), all);
+    assert_eq!(r.start_link(), (true, true));
+    assert_eq!(
+        dev::read32(bp.add(off::HARD_DEBUG)),
+        HD_REFCLK_OVRD_EN | HD_REFCLK_OVRD_OUT
+    );
+    assert_eq!(dev::read32(bp.add(off::CFG_ROOT_CAP)), 0x07 | (2 << 3));
+    // De RP1-poort (zonder de keuze) laat beide staan.
+    dev::write32(bp.add(off::HARD_DEBUG), all);
+    dev::write32(bp.add(off::CFG_ROOT_CAP), 0xff);
+    assert_eq!(rc(Soc::Bcm2712, bp, sp).start_link(), (true, true));
+    assert_eq!(dev::read32(bp.add(off::HARD_DEBUG)), 0);
+    assert_eq!(dev::read32(bp.add(off::CFG_ROOT_CAP)), 0xff);
+}
+
+#[test]
+fn park_holds_perst_and_puts_the_serdes_back_in_iddq() {
+    let mut b = block(MMIO_SIZE);
+    let mut sw = block(0x100);
+    let (bp, sp) = (pa(&mut b), pa(&mut sw));
+    dev::write32(bp.add(off::MISC_PCIE_STATUS), STATUS_RC_MODE);
+    let r = pcie1(bp, sp);
+    // SAFETY: geen RESCAL-blok.
+    let up = unsafe { r.bring_up_closed(0, 0, &[]) };
+    assert!(matches!(up, Err(Error::NoLink { .. })));
+    assert_ne!(dev::read32(bp.add(off::MISC_PCIE_CTRL)) & (1 << 2), 0);
+    let resets = (dev::read32(sp.add(0x18)), dev::read32(sp.add(0x1c)));
+    r.park();
+    assert_eq!(dev::read32(bp.add(off::MISC_PCIE_CTRL)) & (1 << 2), 0);
+    assert_eq!(dev::read32(bp.add(off::HARD_DEBUG)), HD_SERDES_IDDQ);
+    // De bridge blijft uit reset, en de configruimte achter de link is
+    // niet aangeraakt (de index staat nog op nul).
+    assert_eq!(
+        (dev::read32(sp.add(0x18)), dev::read32(sp.add(0x1c))),
+        resets
+    );
+    assert_eq!(dev::read32(bp.add(off::EXT_CFG_INDEX)), 0);
+}
+
 #[test]
 fn bcm2711_has_no_ubus_and_resets_through_rgr1() {
     let mut b = block(MMIO_SIZE);

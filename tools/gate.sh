@@ -3,7 +3,8 @@
 # rustfmt, de host-meetbank netmeter en de regelteller loc, de target-builds van de apps
 # (de lijst APPS van tools/lib.sh) en van ELK board. Rood is rood.
 #
-# De boards: virt, rpi4, rpi5, rk3566 en de twee riscv64-boards (QEMU virt
+# De boards: virt, rpi4, rpi5, cm5 (het Pi 5-board met de feature cm5),
+# rk3566 en de twee riscv64-boards (QEMU virt
 # in machine mode en de LicheeRV, docs/boards-riscv.md) als debug-build in de gedeelde
 # target-map (compileert en linkt tegen hun linkscript), en de drie
 # UEFI-boards (QEMU/EDK2, O6N, Altra) via image/uefi-run.sh: een release-build
@@ -70,6 +71,12 @@ echo "== host: de VHE-vorm van het UEFI-board (test en clippy)"
 # tools/qemu-uefi-test.sh`.
 cargo test --quiet -p board-uefi --features vhe
 cargo clippy --all-targets --quiet -p board-uefi --features vhe -- -D warnings
+echo "== host: de CM5-keuze van het Pi 5-board (test en clippy)"
+# De feature `cm5` van board-rpi5 kiest alleen welke van de twee typen
+# `Machine` is (de Pi 5 of de Compute Module 5); de werkruimte-ronde ziet
+# de Pi 5. De target-build staat hieronder.
+cargo test --quiet -p board-rpi5 --features cm5
+cargo clippy --all-targets --quiet -p board-rpi5 --features cm5 -- -D warnings
 echo "== host: het media-vlak (test en clippy)"
 MEDIA_PKGS="-p abi -p kern -p applib -p board-o6n"
 MEDIA_FEATS="abi/media,kern/media,applib/media,board-o6n/media"
@@ -93,9 +100,10 @@ cargo build --quiet --target aarch64-unknown-none-softfloat $(printf ' -p %s' $A
 cargo clippy --quiet --target aarch64-unknown-none-softfloat -p display -- -D warnings
 echo "== target: hopos (qemuvirt)"
 cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-qemuvirt
-echo "== target: hopos (rpi4, rpi5)"
+echo "== target: hopos (rpi4, rpi5, cm5)"
 cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-rpi4
 cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-rpi5
+cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-cm5
 echo "== target: hopos (rk3566)"
 cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features board-rk3566
 echo "== target: hopos (apple: de Mac mini M4 en M6, docs/boards-apple.md): clippy en het image"
@@ -117,15 +125,15 @@ cargo build --quiet --target riscv64gc-unknown-none-elf -p appspike
 cargo clippy --quiet --target riscv64gc-unknown-none-elf -p appspike -p applib -- -D warnings
 echo "== headless: geen regel scherm, media of USB (§14.3)"
 # Per board de crates van een kale build: geen van de vlakken mag erin.
-for b in qemuvirt rpi4 rpi5 rk3566 uefi o6n altra apple; do
+for b in qemuvirt rpi4 rpi5 cm5 rk3566 uefi o6n altra apple; do
 	if cargo tree --quiet --target aarch64-unknown-none-softfloat -p hopos --features "board-$b" \
 		-e normal --prefix none | grep -E '^(usb|gui-[a-z]+|media-[a-z]+|driver-(fb|xhci|hid|dwc3|codec)) '; then
 		echo "headless $b neemt een vlak mee" >&2
 		exit 1
 	fi
 done
-echo "== target: hopos met gui (qemuvirt, rpi4, rpi5, rk3566)"
-for b in qemuvirt rpi4 rpi5 rk3566; do
+echo "== target: hopos met gui (qemuvirt, rpi4, rpi5, cm5, rk3566)"
+for b in qemuvirt rpi4 rpi5 cm5 rk3566; do
 	cargo build --quiet --target aarch64-unknown-none-softfloat -p hopos --features "board-$b,gui"
 done
 # Het glas (gui.rs), de USB-taak (usb.rs) en de input-listener

@@ -4,7 +4,7 @@
 # Hop) doordraaien (image/flip-bundle.sh op tag v2.2.8, docs/flip.md).
 #
 #   image/flip-bundle.sh <board>    -> target/hopos-<board>.flip (+ .sha256)
-#       board: virt, uefi, o6n, altra, rpi4, rpi5, radxa, apple, apple-m6
+#       board: virt, uefi, o6n, altra, rpi4, rpi5, cm5, radxa, apple, apple-m6
 #              (riscv64 flipt niet: hopos/src/flip.rs `FLIPS`)
 #   HOPOS_STAMP=B image/flip-bundle.sh virt   een ander versie-stempel op
 #                                   de boot-regel (tools/qemu-test-flip.sh)
@@ -72,6 +72,8 @@ case "$BOARD" in
 virt) FEATURE=board-qemuvirt COLD=0x40200000 PIE=0 FLAVOR=nvhe ;;
 rpi4) FEATURE=board-rpi4 COLD=0x80000 PIE=0 FLAVOR=nvhe ;;
 rpi5) FEATURE=board-rpi5 COLD=0x80000 PIE=0 FLAVOR=nvhe ;;
+# De CM5: het Pi 5-board met de feature cm5 (board/rpi5/src/lib.rs).
+cm5) FEATURE=board-cm5 COLD=0x80000 PIE=0 FLAVOR=nvhe ;;
 radxa) FEATURE=board-rk3566 COLD=0x2210000 PIE=0 FLAVOR=nvhe ;;
 uefi) FEATURE=board-uefi COLD=0 PIE=1 FLAVOR=nvhe ;;
 o6n) FEATURE=board-o6n COLD=0 PIE=1 FLAVOR=vhe ;;
@@ -82,7 +84,7 @@ apple) FEATURE=board-apple COLD=0x10100000000 PIE=0 FLAVOR=apple ;;
 # De M6: hetzelfde board met de chip-feature t8152 (board/apple/src/chip.rs).
 apple-m6) FEATURE=board-apple-m6 COLD=0x10100000000 PIE=0 FLAVOR=apple ;;
 *)
-	echo "gebruik: $0 virt|uefi|o6n|altra|rpi4|rpi5|radxa|apple|apple-m6" >&2
+	echo "gebruik: $0 virt|uefi|o6n|altra|rpi4|rpi5|cm5|radxa|apple|apple-m6" >&2
 	exit 64
 	;;
 esac

@@ -28,7 +28,7 @@ sharegroups `system` en `hop`, en de nummers):
 
 | Board | `hopos.system.core` (groep `system`) | Hop |
 | --- | --- | --- |
-| de Pi 4 en 5 (`rpi4.cfg`, `rpi5.cfg`) | `0` (vast: de GIC-400) | `hopos.hop.sharegroup=system`, op de OS-core |
+| de Pi 4 en 5 en de CM5 (`rpi4.cfg`, `rpi5.cfg`, `cm5.cfg`) | `0` (vast: de GIC-400) | `hopos.hop.sharegroup=system`, op de OS-core |
 | de Radxa (`radxa.cfg`) | `0` | `system`, op de OS-core |
 | de O6N (`o6n.cfg`) | `0` | `hop`, `hopos.hop.coreclass=small` (een A520) |
 | de Altra (`altra.cfg`) | `0` | `hop`, `hopos.hop.core=1` |

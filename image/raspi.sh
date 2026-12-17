@@ -79,7 +79,13 @@ arm_freq_min=800
 # Thermische cap voor fanloos bedrijf (arm_freq is het max; arm_freq_max
 # bestaat niet, gemeten 11-07). 2400 MHz liep zonder fan binnen minuten naar
 # 84 C; het klokbeleid volgt dit maximum vanzelf.
-arm_freq=1500"
+arm_freq=1500
+# De externe PCIe x1 (pcie1) aan in de DTB: de kern raakt die poort alleen
+# aan als zijn node aan staat (board/rpi5/src/nvme.rs), en neemt een NVMe
+# die erachter hangt HEEL als opslag (hopfs, docs/boards-pi.md). Zonder
+# schijf kost het de boot 300 ms en één regel; haal deze regel weg om de
+# poort met rust te laten.
+dtparam=pciex1"
 	;;
 *)
 	echo "raspi: rpi4 of rpi5, niet '$B' (image/rpi4.sh, image/rpi5.sh)" >&2

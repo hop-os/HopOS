@@ -18,12 +18,13 @@ per stap wat de console moet tonen en wat een afwijking betekent.
 | --- | --- | --- |
 | Gedeeld Pi-board: de ingang op 0x80000 (EL2-init, cache-invalidate, event-stream), de DTB uit x0, de geheugenkaart uit de DTB (runtime bij de vaste tabel), de pool, de staging uit `/chosen/linux,initrd-*`, `hopos.*` uit de cmdline, de mailbox, de GIC-400 via `cpu::irq`, de CNTHP-lijn van de OS-core | `board/raspi` | 10 host-tests: kaart (1 en 8 GB Pi 4), pool, slot-plan, staging, cmdline, MAC, DTB-status |
 | Pi 4: adressen, A72-nummering (aff0), vaste tabellen (GB0 en GB3), GENET-probe | `board/rpi4` | 2 host-tests, const-asserties op de tabellen; QEMU `raspi4b` |
-| Pi 5: adressen, A76-nummering (aff1), vaste tabellen (GB0, 64, 65, 124), de RP1-keten en de NIC-interrupt via de MIP | `board/rpi5` | 2 host-tests, const-asserties op tabellen en adressen |
+| Pi 5: adressen, A76-nummering (aff1), vaste tabellen (GB0, 64, 65, 110, 124), de RP1-keten en de NIC-interrupt via de MIP | `board/rpi5` | 4 host-tests, const-asserties op tabellen en adressen |
+| Pi 5: de NVMe op de externe PCIe x1 (pcie1) als schijf onder hopfs: de RC met zijn eigen adresplan, de BAR's, MSI-X via MIP1, de zelftest van de lijn ("De NVMe op pcie1" hieronder). NIET OP IJZER (17-12) | `board/rpi5/src/nvme.rs`, `driver/nvme` (`new_behind`), `driver/brcmpcie` (`Qos::Fifo`, `with_safe_clkreq`, `park`) | 12 host-tests: het plan tegen de DTB van de kaart, RESCAL één keer, geen link (300 ms, poort geparkeerd), een geërfde link, de endpoint met echte BAR-maskers (schijf, traag, stil, iets anders, te groot), vector 0 naar MIP1, de diagnose, de weg over de echte RC-driver; de NVMe-driver zelf met de bus-verschuiving in `driver/nvme` |
 | VideoCore-mailbox: temperatuur, klokken, board-MAC, framebuffer | `driver/vcmail` | 7 host-tests (bericht-indeling, respons-codes, de "pending"-regel, een rondgang met een nep-firmware) |
 | GIC-400 als `cpu::irq::Controller`, plus de kick van de OS-core: SGI 8 via GICD_SGIR, de GICC_HPPIR-peek, de EOI met de bron-core | `driver/gicv2`, `board/raspi` (`KICK_SGI`, `os_bell`, `kick_self`) | 5 host-tests op nep-GICD/GICC; QEMU `raspi4b`: `HOPOS_OS_SELFTEST ok` |
 | GENET v5 (Pi 4) | `driver/nic/genet` | 9 host-tests: reset met DMA-stopbevestiging, ringen die de hardwaretellers volgen, QTAG, PROD-wrap, volle ring, RX-pad en foute frames, MDIO |
 | Cadence GEM (Pi 5) | `driver/nic/gem` | 7 host-tests: ringen met de bus-offset, DBW uit DCFG1, AMP, TX-overdracht, RX en rearm, de expliciete ISR-ack |
-| Broadcom-STB PCIe-RC (Pi 5, en de BCM2711-variant) | `driver/brcmpcie` | 6 host-tests: window-codering, setup (UBUS, PLL, burst, VDM), BCM2711-reset, link-fout, endpoint en BAR's, RESCAL |
+| Broadcom-STB PCIe-RC (Pi 5: pcie2 naar de RP1 en pcie1 naar de NVMe; en de BCM2711-variant) | `driver/brcmpcie` | 13 host-tests: window-codering, setup (UBUS, PLL, burst, VDM), het plan van pcie1 (FIFO-QoS, geen VDM), de stand "safe" na de training, parkeren, BCM2711-reset, link-fout, endpoint en BAR's, RESCAL |
 | RNG200 (BCM2711 0xFE10_4000, BCM2712 0x10_7D20_8000): de warm-up van iproc-rng200, de continue toets, de NIST/lockout-herstart van Linux; zaait de DRBG van de kern (`cpu::drbg`, `trng::Kind::Soc`) in `discover`, alleen als de DTB-node `brcm,bcm2711-rng200` aan staat | `driver/rng200`, `board/raspi/src/rng.rs` | 6 host-tests op een nep-blok met FIFO (start-volgorde, warm-up-grens, afwezig blok, vastgelopen bron, gezondheid, lege buffer); QEMU: de node ontbreekt, het blok wordt niet aangeraakt |
 | PM-watchdog (BCM2711 0xFE10_0000, BCM2712 0x10_7D20_0000): 12 s in tikken van 1/65536 s, eerst FULL_RESET en dan de proef dat de teller loopt (op ijzer telt hij pas ná FULL_RESET, Pi 5 30-09); geen knop om hem uit te zetten (O2 van 01-11) | `board/raspi/src/watchdog.rs`, `hopos/src/watchdog.rs` | 4 host-tests op een nep-PM-blok (tikken, een teller die na FULL_RESET stilstaat wordt weer gestopt en niet gewapend, lopende teller gewapend met behoud van RSTC-bits, erfenis van een flip zonder proef); QEMU: FULL_RESET reset daar meteen, dus de proef eindigt met die reset |
 | Klokknop: de ARM-klok via de mailbox (vol = firmware-max of `hopos.mhz`, stil = 600 MHz of het firmware-minimum) onder `driver_dvfs::run`, met dezelfde slot-tellers als de O6N | `board/raspi/src/clock.rs`, `hopos/src/telemetry.rs` | 3 host-tests op de standen (vloer, cap, één klok); QEMU: 700/700 MHz, één klok, geen knop |
@@ -39,7 +40,7 @@ per stap wat de console moet tonen en wat een afwijking betekent.
 | 0x0008_0000 tot 0x0800_0000 | kern-RAM: image, stack, heap | Normal WB |
 | 0x0800_0000 tot 0x1000_0000 | laadvenster: DTB 0x0F00_0000, boot-scratch 0x0F10_0000, rolwoord +0x100, staging 0x0F20_0000 (14 MB) | Normal WB |
 | 0x1000_0000 tot 0x1400_0000 | control-pages en kooi-regio | Device |
-| 0x1400_0000 tot 0x1500_0000 | DMA: NIC 8 MB, mailbox-buffer 0x1480_0000 | Normal-NC, op de framebuffers van de NIC na: Normal-WB en XN, de driver veegt ze (Pi 4 0x1400_0000 tot 0x1420_0000, de GENET; Pi 5 0x1420_0000 tot 0x1460_0000, de GEM; de descriptors van de GEM eronder blijven NC) |
+| 0x1400_0000 tot 0x1500_0000 | DMA: NIC 8 MB, mailbox-buffer 0x1480_0000, USB 0x14A0_0000 (2 MB), schijf 0x14C0_0000 (4 MB, `BLK_DMA`) | Normal-NC, op de buffers na die hun driver zelf veegt: Normal-WB en XN (Pi 4 0x1400_0000 tot 0x1420_0000, de GENET; Pi 5 0x1420_0000 tot 0x1460_0000, de GEM, en 0x14E0_0000 tot 0x1500_0000, het datablok van de NVMe; de descriptors van de GEM en de queues van de NVMe blijven NC) |
 | vanaf 0x1500_0000 | de pool: DTB `/memory` min `/memreserve/`, runtime gemapt | Normal WB |
 
 ## Bouwen en flashen
@@ -57,7 +58,9 @@ van een bestaande Pi-kaart. De firmware staat in `image/firmware/rpi4` en
 `image/firmware/rpi5` (herkomst en sha256 in hun `LEESMIJ.txt`). Pi 4: `start4.elf`,
 `fixup4.dat`, `bcm2711-rpi-4-b.dtb` en een zelfgebouwde TF-A `bl31.bin`
 (VERPLICHT: de stock armstub8 heeft geen PSCI). Pi 5:
-`bcm2712-rpi-5-b.dtb` en `overlays/bcm2712d0.dtbo`.
+`bcm2712-rpi-5-b.dtb` en `overlays/bcm2712d0.dtbo`. De config.txt van de
+Pi 5 draagt sinds 17-12 `dtparam=pciex1`: de poort van de NVMe aan ("De
+NVMe op pcie1" hieronder).
 
 `hopos.cfg` staat niet als bestand op de kaart. Het
 `initramfs`-kanaal draagt het image van Hop (`hop.elf`), en de config staat
@@ -238,6 +241,193 @@ Per stap: wat er moet staan, en wat het betekent als het er niet staat.
     - `usb: vl805: no enabled brcm,bcm2711-pcie in the DTB, PCIe not
       touched`: de DTB mist de RC (QEMU, of een overlay).
 
+## De NVMe op pcie1 (Pi 5; de basis voor de CM5)
+
+Besluit van 17-12: de Pi 5 krijgt de schijf die de O6N en de Altra hebben,
+op de externe PCIe x1 (de FFC-connector met een M.2-HAT; op een CM5 de M.2
+van de carrier). Gebouwd en op de host bewezen, NIET OP IJZER. De SD-kaart
+blijft het bootmedium; de NVMe is de opslag.
+
+### Wat de kern doet
+
+De firmware doet er niets van, net als bij de RP1: `board/rpi5/src/nvme.rs`
+zet de RC op, traint de link, wijst de BAR's toe en bedraadt de lijn. Het
+adresplan is dat van de device tree van de Pi 5 (bcm2712.dtsi en
+bcm2712-ds.dtsi van raspberrypi/linux rpi-6.12.y, en de DTB op de kaart;
+een host-test legt de constanten naast die DTB), de registerreeks die van
+Linux' `pcie-brcmstb.c`:
+
+| Wat | Waarde | Bron |
+| --- | --- | --- |
+| RC | 0x10_0011_0000, bridge-reset 43 (pcie2: 44), het gedeelde RESCAL-blok | `reg`, `resets` |
+| Klok, voeding | geen van beide in de DT: geen klok, geen regulator. De FFC draagt 5 V zodra de Pi aan staat | geen `clocks`, geen `vpcie3v3-supply` |
+| Outbound | CPU 0x1b_8000_0000 is PCIe 0x8000_0000 (32-bit); de DT geeft 2 GiB, wij de eerste (gigabyte 110, Device in de vaste tabel). BAR0 van de schijf komt op 0x1b_8000_0000 | `ranges` |
+| Inbound 1 | al het DRAM op PCIe 0x10_0000_0000: de schijf ziet de DMA-regio op fysiek + 0x10_0000_0000 (`Nvme::new_behind`), hetzelfde venster als de RP1 | `dma-ranges` |
+| Inbound 2 | PCIe 0xff_ffff_f000 is MIP1 (0x10_0013_1000): het MSI-adres | `dma-ranges` |
+| De lijn | MSI-X vector 0 naar MIP1 met data 8, dat is GIC-SPI 247 + 8 = 255, INTID 287, een flank. NIET het MSI-blok van de RC zelf (SPI 224): dat gebruikt Linux alleen met de overlay `pciex1-compat-pi5,no-mip` | `msi-parent = <&mip1>`, `msi-ranges`, `brcm,msi-offset = <8>`, `irq-bcm2712-mip.c` |
+| CLKREQ# | de stand "safe": na de training drijft de RC de refclk altijd, geen L1-substates | `brcm,clkreq-mode = "safe"` |
+| QoS | de FIFO-afbeelding 3/3/3/3 op alle acht traffic classes, VDM-ontvangst uit (pcie2 houdt zijn VDM-QoS) | `brcm,fifo-qos-map` |
+| Snelheid | gen 2 (`dtparam=pciex1_gen=3` van Linux volgen we niet) | `max-link-speed` |
+
+De volgorde in de boot: direct na `irq: GIC-400` (de schijf vóór het net,
+`hopos/src/main.rs`), dus pcie1 vóór pcie2. RESCAL loopt één keer per
+kernleven, bij wie het eerst een RC opzet (`rescal_base`). Na een flip legt
+de probe eerst de RP1 van de vorige kern stil (`rp1_quiesce`, wat
+`probe_nic` anders deed) en dan de eigen link (bus-mastering uit, PERST#),
+vóór RESCAL en de bridge-reset.
+
+Geen lijn is geen schijf (O3): de zelftest (één admin-opdracht) moet zijn
+interrupt binnen 50 ms op INTID 287 zien, anders stopt de kern met de
+diagnose. Er is geen gepolde terugval.
+
+### Aanzetten, en wat het een node zonder schijf kost
+
+De kern raakt pcie1 alleen aan als zijn node in de DTB aan staat
+(`board_raspi::device_enabled_at`, de node `pcie@1000110000`). De firmware
+zet hem aan met één regel in config.txt:
+
+```
+dtparam=pciex1
+```
+
+`image/rpi5.sh` schrijft die regel (ook `dtparam=nvme` is goed: een alias).
+Een bestaande kaart: de regel met de hand in `config.txt` op de
+FAT-partitie. Een node die via een flip aan deze kern komt, houdt zijn oude
+config.txt en dus een poort die uit staat (`HOPOS_NVME_OFF`): er verandert
+voor hem niets.
+
+Met de regel en zonder schijf: de bridge-reset, de training die haar 300 ms
+krijgt (100 ms na PERST#, dan pollen tot 200 ms), één regel
+(`HOPOS_NVME_NONE`), de poort weer geparkeerd (PERST# vast, SerDes in IDDQ),
+en de boot loopt door naar de NIC zoals altijd. Haal de regel weg om ook dat
+niet te doen.
+
+**De schijf is HEEL van HopOS**, zoals op de O6N en de Altra: hopfs begint
+op blok 0 en kent geen partities. Een NVMe met iets anders erop (Raspberry
+Pi OS, een partitietabel) is na de eerste commit dat andere kwijt. De
+standaard is `hopos.storage=stateless` (de boom begint elke koude boot
+leeg); een server zet `hopos.storage=stateful` in zijn config
+([boards.md](boards.md), "De config").
+
+### Booten van de NVMe (kan nog niet naast hopfs)
+
+De kant van de bootloader, voor als het zover is: de EEPROM-config
+(`sudo rpi-eeprom-config --edit` onder Raspberry Pi OS, of het
+bootloader-image van de Raspberry Pi Imager; een CM5 via `rpiboot`):
+
+```
+BOOT_ORDER=0xf416     # van rechts naar links: 6 = NVMe, 1 = SD, 4 = USB, f = opnieuw
+PCIE_PROBE=1          # alleen als de bootloader de schijf niet vindt: een adapter zonder HAT+-EEPROM
+```
+
+De fabrieksstand van de Pi 5 is `0xf461` (eerst SD, dan NVMe): zonder kaart
+probeert hij de NVMe al. De bootloader leest de FAT-partitie van de schijf
+met dezelfde bestanden als de kaart (`target/sd-rpi5/`), en traint daarvoor
+pcie1 zelf; de kern vindt die link up en legt hem eerst stil
+(`HOPOS_PCIE1_QUIESCE`). config.txt vraagt niets extra's boven
+`dtparam=pciex1`.
+
+Wat ontbreekt, is de kant van HopOS: hopfs neemt de hele schijf vanaf blok
+0, dus de partitietabel en de FAT waar de bootloader van bootte, overleven
+de eerste commit niet. De node boot één keer en daarna nooit meer.
+**Boot dus niet van de NVMe waar hopfs op staat.** Nodig is een venster
+voor hopfs achter de bootpartitie (wat de M4 doet met `fw::gpt` en het
+schrijfvenster van `driver_nvme`); dat is een besluit, geen bug, en het is
+niet gebouwd. Tot dan: de kaart boot, de NVMe is opslag.
+
+### Wat je hoort te zien (de eerste boot op ijzer)
+
+De gewone checklist hierboven tot en met stap 9 (`irq: GIC-400`). Dan, vóór
+de regels van de NIC (stap 11):
+
+```
+disk: pcie1 link up after 1xx ms (status 0xb0, gen 2 x1), 01:00.0 vvvv:dddd class 010802 BAR0 at 0x1b80000000 (bus 0x80000000, 16 KB)
+disk: nvme <model> at 01:00.0 bar0 0x1b80000000, NVMe 1.x, N blocks of 512 bytes, max transfer N HOPOS_NVME_UP
+disk: nvme at 01:00.0 MSI-X via MIP1, INTID 287 (SPI 255, MSI data 8), vector 0 of N, first interrupt after N us HOPOS_NVME_IRQ
+disk: up HOPOS_DISK_UP model=<model> blocks=N block_size=512 max_transfer=N
+disk: queue of 32 request(s) at once HOPOS_DISK_QUEUE depth=32
+hopfs: stateless (hopos.storage), the index is ignored and the tree starts empty HOPOS_FS_STATELESS
+hopfs: mounted N MiB (stateless) HOPOS_FS_UP fresh=1 generation=N
+net: pcie2 link up (status 0x..b0), RP1 1de4:0001
+```
+
+Noteer: de milliseconden tot de link, `gen` en de breedte, de maat van BAR0,
+het aantal vectoren en de microseconden tot de eerste interrupt. Daarna:
+
+- De NIC komt op zoals altijd (stap 11) en `HOPOS_TICK` loopt: de
+  interrupts van de schijf tellen onder `other=`, niet onder `nic=`.
+- Elke 10 s met schijfwerk `disk: commands=... queue_polls=N
+  HOPOS_DISK_STATS`: `queue_polls` hoort ver onder `commands` te blijven
+  (de wachter slaapt op de bel; loopt het gelijk op, dan komt de lijn niet
+  meer en draait hij op zijn vangrail van 10 ms).
+- Met `hopos.storage=stateful`: schrijven, herstarten, en `hopfs: tree
+  restored, generation N` met `HOPOS_FS_UP fresh=0`.
+- Een flip: `HOPOS_PCIE1_QUIESCE`, dezelfde regels opnieuw, en `fresh=0`
+  met de generatie die de oude kern vastlegde.
+- De meting van de O6N ([boards.md](boards.md), "Wat je meet" punt 3):
+  1 GiB schrijven en teruglezen, MB/s en `slowest_us`.
+- De C1-stepping van de Pi 5 (stap 17) kan onder aanhoudende inbound-DMA
+  stil bevriezen, en een schijf die leest is inbound-DMA: noteer de
+  stepping. De CM5 is D0.
+
+Wat het betekent als het anders gaat (elke regel begint met `disk:`):
+
+| Regel | Betekenis | Doen |
+| --- | --- | --- |
+| `pcie1 is disabled in the DTB (no dtparam=pciex1 in config.txt), port not touched HOPOS_NVME_OFF` | config.txt mist de regel, of de kaart is van vóór 17-12 | de regel erbij |
+| `no pcie1 node in the DTB (brcm,bcm2712-pcie at 0x1000110000) HOPOS_NVME_OFF` | een andere DTB dan de onze, of geen DTB (`HOPOS_RAM_CHECK_SKIPPED` eerder in de log) | welke DTB laadt de firmware? |
+| `pcie1: brcmpcie: PCIe link does not train (status 0x80) after 300 ms: nothing on the PCIe connector, port parked, no NVMe HOPOS_NVME_NONE`, daarna `HOPOS_DISK_NONE` | geen link. Status 0x80: niets gezien (geen schijf, de FFC, de voeding van de M.2: zie de CM5 hieronder). 0x90: wel een PHY-link, geen datalink (de kabel, of een schijf die gen 2 niet haalt) | noteer de status; de node draait door zonder schijf |
+| `pcie1: brcmpcie: RESCAL calibration not confirmed, no NVMe on this boot HOPOS_NVME_NONE` | het gedeelde kalibratieblok; de NIC gaat daarna hetzelfde zeggen (stap 11) | noteer; dit is nieuw gedrag van het ijzer |
+| `pcie1: brcmpcie: not strapped as root complex (status 0x..) ...` | de RC antwoordt niet als RC na de bridge-reset (reset-id 43?) | noteer de status |
+| `pcie1 link up after N ms (status 0xb0) but nothing answers at 01:00.0 within 1000 ms, port parked` | link maar geen configruimte | noteer; een tweede koude boot |
+| `pcie1 link up after N ms, but 01:00.0 vvvv:dddd class cccccc is not an NVMe controller: left closed, port parked` | iets anders op de connector (een switch, een andere kaart) | alleen een NVMe direct aan de poort |
+| `nvme: registers read all-ones (device off the bus?) HOPOS_NVME_FAIL`, dan `HOPOS_FATAL` | BAR0 antwoordt niet op 0x1b_8000_0000: het outbound-window of het bridge-window klopt niet met het ijzer | noteer de link-regel erboven (BAR0, bus) |
+| `nvme: CSTS.RDY never became 1 (CSTS=.. CC=..) HOPOS_NVME_FAIL` | de controller komt niet op binnen zijn eigen termijn (CAP.TO) | noteer CSTS en CC; een andere schijf |
+| `nvme: timeout on command 0x6, DMA retained, driver dead HOPOS_NVME_FAIL` | de registers werken, de eerste DMA (identify) niet: het inbound-window of de verschuiving 0x10_0000_0000 | het belangrijkste om te noteren; na 5 s |
+| `nvme MSI-X diag: MSI-X control 0x.., command 0x.., entry 0 addr 0xff_fffff000 data 8 control 0x0, PBA 0x.., MIP1 host status 0x.. mask 0x0 edge 0xffffffff HOPOS_NVME_IRQ_DIAG`, `nvme at 01:00.0 has no line: the self-test interrupt did not arrive within 50 ms HOPOS_NVME_IRQ`, dan `HOPOS_FATAL` | de schijf werkt, zijn lijn niet. PBA bit 0 gezet: de functie hield de vector vast (masker, MSI-X niet aan: zie control, hoort 0x8... te zijn). MIP1-status niet nul (bit 8): de schrijf kwam bij de MIP aan en de SPI klopt niet (255 volgens Linux). Beide nul: de schrijf kwam nergens aan (het tweede inbound-window, het MSI-adres) | de hele diag-regel noteren |
+| `nvme at 01:00.0 has no line: no MSI-X capability` (of `gic: line refused`) | een schijf zonder MSI-X, of de GIC weigert INTID 287 | noteer |
+| een reset ~12 s na de boot zonder `HOPOS_FATAL` | de PM-watchdog tijdens een wacht in de probe (hij wordt pas geaaid als de executor loopt) | noteer de laatste regel |
+
+Een `HOPOS_FATAL` in de probe herhaalt zich elke boot (de watchdog reset de
+node). Terug naar een node zonder schijf: de NVMe eraf, of `dtparam=pciex1`
+uit config.txt.
+
+### Wat op ijzer nog moet blijken
+
+- Dat pcie1 zich gedraagt als pcie2: de statuslezing vóór de bridge-reset,
+  RESCAL vóór pcie1 in plaats van vóór pcie2, de 54 MHz-PLL en de training.
+- Het adresplan: BAR0 op PCIe 0x8000_0000, de DMA op + 0x10_0000_0000.
+- De lijn: MIP1, data 8, INTID 287, als flank.
+- Dat een M.2-HAT zonder CLKREQ# traint in de stand "safe", en dat de
+  voeding er zonder ons is.
+- De 300 ms: een trage schijf die later traint, is "geen schijf".
+- De flip met een schijf, en de C1-stepping onder leeslast.
+
+### Wat een CM5-board nog vraagt (niet gebouwd)
+
+Dezelfde SoC, dus deze code is de basis; een `board-cm5` (of een Pi
+5-image met de CM5-DTB) vraagt nog:
+
+- **DTB**: `bcm2712-rpi-cm5-cm5io.dtb` (of die van de carrier) op de kaart
+  en in `image/raspi.sh`; de firmware weigert te booten zonder passende
+  DTB. De nodes van pcie1 en MIP1 komen uit dezelfde dtsi, dus de DTB-toets
+  hoort ook tegen die blob te lopen.
+- **Ethernet-PHY**: op MDIO-adres 0 in plaats van 1 (`phy1:
+  ethernet-phy@0`), reset nog steeds RP1-GPIO32. `driver_mdio::scan` zoekt
+  het adres al; te toetsen is dat de scan hem op 0 vindt.
+- **Geheugen (4 GB)**: de kaart komt uit `/memory` van de DTB, dus de
+  code rekent al met wat de firmware meldt; te toetsen met een 4 GB-blob
+  (pool, staging, en dat de vaste tabel niets boven de 4 GB aanneemt).
+- **Voeding van de M.2**: RP1-GPIO28 heet op de CM5 `PCIE_PWR_EN` (op de
+  Pi 5 is dat `PCIE_RP1_WAKE`). Linux stuurt hem niet (geen regulator in
+  de DT); traint de link op de MINIMA niet (status 0x80), dan is dit de
+  eerste verdachte, en hij zit achter de RP1-link, die nu ná de schijf
+  opkomt.
+- **Geen eMMC, geen kaart**: dan moet de node van de NVMe booten, en dat
+  kan pas met het hopfs-venster van hierboven.
+- De naam (`rpi5` in de bootregel en de node-naam), een eigen
+  `image/cfg/cm5.cfg`, en de release-rij.
+
 ## De eerste Pi 5-boot (30-09)
 
 Na een gave boot tot `HOPOS_HOP_START` twee fouten, beide in deze boom
@@ -304,8 +494,9 @@ gefikst en op de host en QEMU getoetst, nog niet op ijzer:
   node die geen aai meer krijgt echt reset. De DRBG van de kern is
   gezaaid, maar nog niemand trekt eruit: het zaad voor de slots staat in
   `ALLES.md` (Overal).
-- **NVMe (Pi 5 pcie1)**: bewust niet geport. `arm_freq=1500` is de
-  thermische cap op de Pi 5; het klokbeleid volgt hem.
+- **NVMe (Pi 5 pcie1)**: gebouwd op 17-12, op de host bewezen, niet op
+  ijzer ("De NVMe op pcie1"). Booten van de NVMe kan niet naast hopfs.
+- `arm_freq=1500` is de thermische cap op de Pi 5; het klokbeleid volgt hem.
 - **QEMU `raspi4b`** heeft geen GENET en geen PSCI; `tools/qemu-rpi4-test.sh`
   bewijst de boot tot de tik en de overgang van de OS-core met de kick naar
   zichzelf, niet het net, een app-core of een kick van een andere core.

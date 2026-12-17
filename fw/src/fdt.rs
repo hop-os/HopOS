@@ -559,30 +559,47 @@ impl<'a> Fdt<'a> {
     /// een kind lekt nooit naar zijn ouder.
     #[must_use]
     pub fn enabled(&self, compatible: &str) -> Option<bool> {
-        // (past, staat aan) van de node waarvan nu de properties lopen;
-        // `None` na een kind.
-        let mut cur: Option<(bool, bool)> = None;
+        self.status_of(compatible, None)
+    }
+
+    /// Als [`enabled`](Self::enabled), maar voor de eerste node met
+    /// `compatible` waarvan `reg` met het 64-bit adres `base` begint (twee
+    /// adrescellen). Voor een SoC met meer blokken van één soort: de drie
+    /// PCIe-controllers van de BCM2712 delen hun `compatible`, en alleen
+    /// die van de RP1 staat altijd aan.
+    #[must_use]
+    pub fn enabled_at(&self, compatible: &str, base: u64) -> Option<bool> {
+        self.status_of(compatible, Some(base))
+    }
+
+    /// De status van de eerste node met `compatible` (en, met `base`, met
+    /// dat adres vooraan in `reg`).
+    fn status_of(&self, compatible: &str, base: Option<u64>) -> Option<bool> {
+        // (past, staat aan, het adres klopt) van de node waarvan nu de
+        // properties lopen; `None` na een kind.
+        let mut cur: Option<(bool, bool, bool)> = None;
         let mut found = None;
         self.walk(|_, tok| {
             match tok {
                 Token::Prop(name, data) => {
-                    if let Some((hit, ok)) = cur.as_mut() {
+                    if let Some((hit, ok, at)) = cur.as_mut() {
                         match name {
                             b"compatible" => *hit |= has_compatible(data, compatible.as_bytes()),
                             b"status" => {
                                 let v = data.split(|&c| c == 0).next().unwrap_or_default();
                                 *ok = v == b"okay" || v == b"ok";
                             }
+                            b"reg" => *at |= base.is_some() && be64(data, 0) == base,
                             _ => {}
                         }
                     }
                 }
                 Token::Begin(_) | Token::End => {
-                    if let Some((true, ok)) = cur {
+                    if let Some((true, ok, true)) = cur {
                         found = Some(ok);
                         return ControlFlow::Break(());
                     }
-                    cur = matches!(tok, Token::Begin(_)).then_some((false, true));
+                    cur = matches!(tok, Token::Begin(_)).then_some((false, true, base.is_none()));
                 }
             }
             ControlFlow::Continue(())
@@ -1077,6 +1094,27 @@ mod tests {
         assert_eq!(enabled(NODES, "brcm,bcm2712-pcie"), None);
         // De root-compatible is een lijst: het tweede woord telt ook.
         assert_eq!(enabled(NODES, "brcm,bcm2711"), Some(true));
+    }
+
+    /// `pcie.dts`, met `dtc` gebouwd: drie controllers met dezelfde
+    /// `compatible` onder `axi`, zoals op de BCM2712.
+    const PCIE: &[u8] = include_bytes!("../testdata/pcie.dtb");
+
+    #[test]
+    fn the_address_picks_one_of_three_alike() {
+        let f = Fdt::new(PCIE).unwrap();
+        let at = |base| f.enabled_at("brcm,bcm2712-pcie", base);
+        // De eerste van de soort staat uit; zonder adres is hij het oordeel.
+        assert_eq!(f.enabled("brcm,bcm2712-pcie"), Some(false));
+        assert_eq!(at(0x10_0010_0000), Some(false));
+        assert_eq!(at(0x10_0011_0000), Some(true));
+        // Zonder `status` staat een node aan; de status van zijn kind telt
+        // niet.
+        assert_eq!(at(0x10_0012_0000), Some(true));
+        // Een adres dat er niet is, of het adres met een andere soort.
+        assert_eq!(at(0x10_0013_0000), None);
+        assert_eq!(f.enabled_at("brcm,bcm2712-mip", 0x10_0011_0000), None);
+        assert_eq!(f.enabled_at("brcm,bcm2712-mip", 0x10_0013_1000), Some(true));
     }
 
     #[test]

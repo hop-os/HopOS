@@ -1,0 +1,32 @@
+/dts-v1/;
+/ {
+	compatible = "raspberrypi,5-model-b", "brcm,bcm2712";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	axi {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		pcie@1000100000 {
+			compatible = "brcm,bcm2712-pcie";
+			reg = <0x10 0x00100000 0x00 0x9310>;
+			status = "disabled";
+		};
+		pcie@1000110000 {
+			compatible = "brcm,bcm2712-pcie";
+			reg = <0x10 0x00110000 0x00 0x9310>;
+			status = "okay";
+		};
+		pcie@1000120000 {
+			compatible = "brcm,bcm2712-pcie";
+			reg = <0x10 0x00120000 0x00 0x9310>;
+			rp1 {
+				status = "disabled";
+			};
+		};
+		msi-controller@1000131000 {
+			compatible = "brcm,bcm2712-mip";
+			reg = <0x10 0x00131000 0x00 0xc0>,
+			      <0xff 0xfffff000 0x00 0x1000>;
+		};
+	};
+};

@@ -10,7 +10,8 @@
 //! - [`Stop`]: een bel die nooit meer uitgaat, met meerdere wachters.
 //! - [`spsc::Channel`]: één producer, één consument, vaste capaciteit.
 //! - [`mpsc::Mailbox`]: veel producers, één consument: de brievenbus van
-//!   een actor.
+//!   een actor. `try_send` geeft een bericht terug als de rij vol is,
+//!   `send` wacht op plaats (ook over cores heen).
 //! - [`Oneshot`]: de antwoordplek van een verzoek aan een actor, met
 //!   [`oneshot::call`] (zend, wacht, neem het antwoord).
 //! - [`Local`]: een static die alleen de executor van één core aanraakt.

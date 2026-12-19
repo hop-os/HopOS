@@ -4,16 +4,24 @@
 //! volgnummer, en een producer wint een slot met één CAS op de
 //! enqueue-positie. Geen slot, geen wachtrij-in-de-wachtrij. Wij gebruiken
 //! hem met één consument (de actor), en die krijgt een waker.
+//!
+//! Een volle rij: [`Mailbox::try_send`] geeft het bericht terug,
+//! [`Mailbox::send`] wacht tot er plaats is. De wachtende zenders staan met
+//! hun waker in een [`WakerSet`] van [`SENDERS`] plaatsen, en elke `try_recv`
+//! die een plaats vrijmaakt terwijl er een wacht, wekt ze. Een zender op een
+//! andere core wordt zo gewekt als elke taak daar: zijn executor zet het bit
+//! en kickt de core als die slaapt (applib `smp`).
 
 use crate::Full;
-use crate::waker::AtomicWaker;
+use crate::waker::{AtomicWaker, WakerSet};
 use core::cell::UnsafeCell;
 use core::future::Future;
 use core::mem::MaybeUninit;
 use core::pin::Pin;
 use core::sync::atomic::{
     AtomicUsize,
-    Ordering::{Acquire, Relaxed, Release},
+    Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst},
+    fence,
 };
 use core::task::{Context, Poll};
 
@@ -21,6 +29,12 @@ struct Slot<T> {
     seq: AtomicUsize,
     val: UnsafeCell<MaybeUninit<T>>,
 }
+
+/// Hoeveel zenders tegelijk op plaats in één [`Mailbox`] kunnen slapen
+/// ([`Mailbox::send`]). Wie er geen plaats meer bij vindt, wekt zichzelf
+/// elke ronde tot er plaats is (correct, niet zuinig) en telt in
+/// [`Mailbox::send_overflows`], zoals een wachter van [`Stop`](crate::Stop).
+pub const SENDERS: usize = 8;
 
 /// Een rij met vaste capaciteit `N` waar elke taak (en elke core) in mag
 /// schrijven en één taak uit leest.
@@ -42,6 +56,11 @@ pub struct Mailbox<T, const N: usize> {
     enq: AtomicUsize,
     deq: AtomicUsize,
     rx: AtomicWaker,
+    /// De zenders die op plaats wachten ([`Mailbox::send`]).
+    tx: WakerSet<SENDERS>,
+    /// Hoeveel van hen een plaats in `tx` hebben: wat `try_recv` leest om
+    /// te weten of er iemand te wekken is (één lees, geen ronde over `tx`).
+    waiting: AtomicUsize,
 }
 
 // SAFETY: elk slot wordt door precies één partij tegelijk aangeraakt: wie
@@ -72,6 +91,8 @@ impl<T, const N: usize> Mailbox<T, N> {
             enq: AtomicUsize::new(0),
             deq: AtomicUsize::new(0),
             rx: AtomicWaker::new(),
+            tx: WakerSet::new(),
+            waiting: AtomicUsize::new(0),
         }
     }
 
@@ -125,7 +146,35 @@ impl<T, const N: usize> Mailbox<T, N> {
         }
     }
 
+    /// Zet `v` in de rij, en wacht tot er plaats is als de rij vol is: een
+    /// bericht gaat nooit verloren omdat de consument even achterloopt. Vanaf
+    /// elke taak en elke core, zoals [`try_send`](Self::try_send).
+    ///
+    /// Wie de future laat vallen voordat hij klaar is, laat het bericht
+    /// vallen (een `select` met een termijn); een bericht dat al in de rij
+    /// staat, blijft daar. Berichten van één zender komen in hun volgorde
+    /// aan; tussen zenders die allemaal wachten, is er geen volgorde.
+    pub fn send(&self, v: T) -> SendFut<'_, T, N> {
+        SendFut {
+            mb: self,
+            v: Some(v),
+            slot: None,
+        }
+    }
+
+    /// Hoe vaak een wachtende zender geen plaats in de set vond en zichzelf
+    /// wekte ([`SENDERS`]); cumulatief, de meetlat.
+    #[must_use]
+    pub fn send_overflows(&self) -> u32 {
+        self.tx.overflows()
+    }
+
     /// Haalt het volgende element eruit, als het er is. Alleen de eigenaar.
+    ///
+    /// Maakt dat een plaats vrij terwijl een zender wacht
+    /// ([`send`](Self::send)), dan wekt hij de wachtende zenders. Wat dat
+    /// kost zonder wachter: een `fence(SeqCst)` en één lees, alleen als er
+    /// iets uit kwam.
     pub fn try_recv(&self) -> Option<T> {
         let mut pos = self.deq.load(Relaxed);
         loop {
@@ -142,6 +191,7 @@ impl<T, const N: usize> Mailbox<T, N> {
                     // wonnen positie `pos`, dus we nemen het precies één keer.
                     let v = unsafe { (*slot.val.get()).assume_init_read() };
                     slot.seq.store(pos.wrapping_add(N).wrapping_mul(2), Release);
+                    self.wake_senders();
                     return Some(v);
                 }
             } else if dif < 0 {
@@ -149,6 +199,21 @@ impl<T, const N: usize> Mailbox<T, N> {
             } else {
                 pos = self.deq.load(Relaxed);
             }
+        }
+    }
+
+    /// Er kwam net een plaats vrij: wek wie erop wacht.
+    ///
+    /// De volgorde is die van een slaper en zijn waker (applib `smp`): de
+    /// zender meldt zich (`waiting`, zijn waker in `tx`), dan een
+    /// `fence(SeqCst)`, dan probeert hij nog één keer; de consument maakt de
+    /// plaats vrij, dan een `fence(SeqCst)`, dan leest hij `waiting`. Een
+    /// van de twee ziet de ander altijd: of de zender vindt de plaats, of de
+    /// consument ziet de zender en wekt hem.
+    fn wake_senders(&self) {
+        fence(SeqCst);
+        if self.waiting.load(Relaxed) != 0 {
+            self.tx.wake_all();
         }
     }
 
@@ -183,6 +248,73 @@ impl<T, const N: usize> Default for Mailbox<T, N> {
 impl<T, const N: usize> Drop for Mailbox<T, N> {
     fn drop(&mut self) {
         while self.try_recv().is_some() {}
+    }
+}
+
+/// De future van [`Mailbox::send`].
+#[must_use = "een future doet niets tot hij gepolld wordt"]
+pub struct SendFut<'a, T, const N: usize> {
+    mb: &'a Mailbox<T, N>,
+    /// Het bericht, tot het in de rij staat.
+    v: Option<T>,
+    /// Zijn plaats in de set van wachtende zenders, zodra hij die heeft.
+    slot: Option<usize>,
+}
+
+// Het bericht wordt nooit vastgepind: `poll` neemt het eruit en zet het
+// terug (geen projectie naar `Pin<&mut T>`), dus de future mag bewegen
+// welke `T` hij ook draagt.
+impl<T, const N: usize> Unpin for SendFut<'_, T, N> {}
+
+impl<T, const N: usize> SendFut<'_, T, N> {
+    /// Geeft zijn plaats in de set terug, als hij er een had.
+    fn leave(&mut self) {
+        if self.slot.is_some() {
+            self.mb.tx.release(&mut self.slot);
+            self.mb.waiting.fetch_sub(1, AcqRel);
+        }
+    }
+}
+
+impl<T, const N: usize> Future for SendFut<'_, T, N> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        let Some(v) = this.v.take() else {
+            return Poll::Ready(());
+        };
+        let Err(Full(v)) = this.mb.try_send(v) else {
+            this.leave();
+            return Poll::Ready(());
+        };
+        let first = this.slot.is_none();
+        if this.mb.tx.register(&mut this.slot, cx.waker()) {
+            if first {
+                this.mb.waiting.fetch_add(1, AcqRel);
+            }
+        } else {
+            // Geen plaats in de set: de volgende ronde weer (geteld).
+            cx.waker().wake_by_ref();
+        }
+        // Zie `Mailbox::wake_senders`: gemeld, dan nog één keer proberen.
+        fence(SeqCst);
+        match this.mb.try_send(v) {
+            Ok(()) => {
+                this.leave();
+                Poll::Ready(())
+            }
+            Err(Full(v)) => {
+                this.v = Some(v);
+                Poll::Pending
+            }
+        }
+    }
+}
+
+impl<T, const N: usize> Drop for SendFut<'_, T, N> {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 
@@ -327,5 +459,196 @@ mod tests {
         }
         sender.join().unwrap();
         assert!(MB.is_empty());
+    }
+
+    // Een volle rij: `send` wacht, en de `try_recv` die plaats maakt wekt
+    // hem; daarna staat het bericht erin, na wat er al lag.
+    #[test]
+    fn send_waits_for_room_and_recv_wakes_it() {
+        let mb: Mailbox<u32, 1> = Mailbox::new();
+        let (c, w) = waker();
+        // Plaats: meteen klaar, zonder wachter.
+        assert_eq!(
+            poll_once(&mut core::pin::pin!(mb.send(1)), &w),
+            Poll::Ready(())
+        );
+        let mut f = core::pin::pin!(mb.send(2));
+        assert_eq!(poll_once(&mut f, &w), Poll::Pending);
+        assert_eq!(poll_once(&mut f, &w), Poll::Pending, "nog steeds vol");
+        assert_eq!(mb.waiting.load(SeqCst), 1, "één wachter, één keer geteld");
+        assert_eq!(c.0.load(SeqCst), 0);
+        assert_eq!(mb.try_recv(), Some(1));
+        assert_eq!(c.0.load(SeqCst), 1, "de plaats wekte de zender");
+        assert_eq!(poll_once(&mut f, &w), Poll::Ready(()));
+        assert_eq!(mb.waiting.load(SeqCst), 0);
+        assert_eq!(mb.try_recv(), Some(2));
+        // Geen wachter meer: een recv wekt niemand.
+        assert_eq!(mb.try_send(3), Ok(()));
+        assert_eq!(mb.try_recv(), Some(3));
+        assert_eq!(c.0.load(SeqCst), 1);
+    }
+
+    // Een zender die weggaat terwijl hij wacht, geeft zijn plaats terug en
+    // neemt zijn bericht mee; de rij houdt wat erin stond.
+    #[test]
+    fn a_sender_that_leaves_gives_back_its_place() {
+        let v = std::rc::Rc::new(());
+        let mb: Mailbox<std::rc::Rc<()>, 1> = Mailbox::new();
+        let (c, w) = waker();
+        assert_eq!(mb.try_send(v.clone()).map_err(|_| ()), Ok(()));
+        {
+            let mut f = core::pin::pin!(mb.send(v.clone()));
+            assert_eq!(poll_once(&mut f, &w), Poll::Pending);
+            assert_eq!(std::rc::Rc::strong_count(&v), 3);
+        }
+        assert_eq!(std::rc::Rc::strong_count(&v), 2, "het bericht ging mee");
+        assert_eq!(mb.waiting.load(SeqCst), 0);
+        assert!(mb.try_recv().is_some());
+        assert_eq!(c.0.load(SeqCst), 0, "niemand meer om te wekken");
+        // Al zijn plaatsen zijn weer vrij: SENDERS nieuwe wachters slapen.
+        assert_eq!(mb.try_send(v.clone()).map_err(|_| ()), Ok(()));
+        let mut fs: Vec<_> = (0..SENDERS).map(|_| Box::pin(mb.send(v.clone()))).collect();
+        for f in &mut fs {
+            assert_eq!(poll_once(&mut f.as_mut(), &w), Poll::Pending);
+        }
+        assert_eq!(mb.send_overflows(), 0);
+        assert_eq!(c.0.load(SeqCst), 0);
+    }
+
+    // Meer wachters dan plaatsen: de extra wekt zichzelf (geteld) en komt
+    // er toch in; de anderen worden alle gewekt bij de plaats.
+    #[test]
+    fn more_waiting_senders_than_places_still_arrive() {
+        let mb: Mailbox<usize, 1> = Mailbox::new();
+        assert_eq!(mb.try_send(usize::MAX), Ok(()));
+        let (c, w) = waker();
+        let (extra_c, extra_w) = waker();
+        let mut fs: Vec<_> = (0..SENDERS).map(|i| Box::pin(mb.send(i))).collect();
+        for f in &mut fs {
+            assert_eq!(poll_once(&mut f.as_mut(), &w), Poll::Pending);
+        }
+        let mut extra = core::pin::pin!(mb.send(SENDERS));
+        assert_eq!(poll_once(&mut extra, &extra_w), Poll::Pending);
+        assert_eq!(mb.send_overflows(), 1);
+        assert_eq!(extra_c.0.load(SeqCst), 1, "hij wekte zichzelf");
+        assert_eq!(mb.try_recv(), Some(usize::MAX));
+        assert_eq!(c.0.load(SeqCst), SENDERS, "elke wachter met een plaats");
+        // Wie het eerst gepolld wordt, wint de plaats; de rest wacht weer.
+        assert_eq!(poll_once(&mut extra, &extra_w), Poll::Ready(()));
+        let mut got = vec![mb.try_recv().unwrap()];
+        while got.len() <= SENDERS {
+            for f in &mut fs {
+                let _ = poll_once(&mut f.as_mut(), &w);
+            }
+            got.extend(mb.try_recv());
+        }
+        got.sort_unstable();
+        assert_eq!(got, (0..=SENDERS).collect::<Vec<_>>());
+        assert_eq!(mb.waiting.load(SeqCst), 0);
+    }
+
+    /// Een draad als core met een executor van één taak: pollt `f` tot hij
+    /// klaar is, en slaapt tussendoor tot zijn waker gaat. Een wek die nooit
+    /// komt, is na 20 s een fout (er is geen tweede kans: geen timer die
+    /// opnieuw pollt). Geeft het aantal keren dat hij moest slapen.
+    fn block_on<F: Future>(f: F) -> (F::Output, u64) {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::task::Wake;
+        use std::time::{Duration, Instant};
+        struct Unpark {
+            woken: AtomicBool,
+            thread: std::thread::Thread,
+        }
+        impl Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.woken.store(true, SeqCst);
+                self.thread.unpark();
+            }
+        }
+        let me = Arc::new(Unpark {
+            woken: AtomicBool::new(false),
+            thread: std::thread::current(),
+        });
+        let w = core::task::Waker::from(me.clone());
+        let mut f = core::pin::pin!(f);
+        let mut naps = 0u64;
+        loop {
+            if let Poll::Ready(v) = poll_once(&mut f, &w) {
+                return (v, naps);
+            }
+            naps += 1;
+            let t0 = Instant::now();
+            while !me.woken.swap(false, SeqCst) {
+                assert!(t0.elapsed() < Duration::from_secs(20), "a lost wake");
+                std::thread::park_timeout(Duration::from_millis(100));
+            }
+        }
+    }
+
+    // Vier zenders op vier "cores" tegen één consument door een rij van
+    // twee: elke zender wacht vaak (de rij is bijna altijd vol), geen
+    // bericht gaat verloren, de volgorde per zender blijft, en geen wek
+    // gaat verloren (`block_on` pollt alleen na een wek).
+    #[test]
+    fn senders_on_many_cores_wait_and_lose_nothing() {
+        const PER: u64 = 20_000;
+        const PRODUCERS: u64 = 4;
+        static MB: Mailbox<u64, 2> = Mailbox::new();
+        let producers: Vec<_> = (0..PRODUCERS)
+            .map(|p| {
+                std::thread::spawn(move || {
+                    let mut naps = 0;
+                    for i in 0..PER {
+                        naps += block_on(MB.send(p << 32 | i)).1;
+                    }
+                    naps
+                })
+            })
+            .collect();
+        let mut next = [0u64; PRODUCERS as usize];
+        let mut recv_naps = 0;
+        for _ in 0..PRODUCERS * PER {
+            let (v, naps) = block_on(MB.recv());
+            recv_naps += naps;
+            let (p, i) = ((v >> 32) as usize, v & 0xffff_ffff);
+            assert_eq!(i, next[p], "producer {p} out of order");
+            next[p] += 1;
+        }
+        let send_naps: u64 = producers.into_iter().map(|h| h.join().unwrap()).sum();
+        assert_eq!(next, [PER; PRODUCERS as usize]);
+        assert!(MB.is_empty());
+        assert_eq!(MB.waiting.load(SeqCst), 0);
+        assert_eq!(MB.send_overflows(), 0);
+        // De rij was vol: de zenders hebben echt gewacht.
+        assert!(send_naps > 0, "no sender ever waited");
+        std::println!("senders waited {send_naps} times, the receiver {recv_naps}");
+    }
+
+    // Eén zender en één consument door één plaats, om en om: de smalste
+    // kier. Leegt de consument de rij tussen de mislukte `try_send` van de
+    // zender en zijn melding, dan vindt alleen de tweede poging de plaats;
+    // zonder die poging slapen ze daarna allebei (de consument op een lege
+    // rij, de zender op een wek die al voorbij is).
+    #[test]
+    fn one_sender_one_place_never_loses_the_wake() {
+        const N: u64 = 200_000;
+        static MB: Mailbox<u64, 1> = Mailbox::new();
+        let sender = std::thread::spawn(|| {
+            let mut naps = 0;
+            for i in 0..N {
+                naps += block_on(MB.send(i)).1;
+            }
+            naps
+        });
+        for i in 0..N {
+            assert_eq!(block_on(MB.recv()).0, i);
+        }
+        let naps = sender.join().unwrap();
+        assert!(naps > 0, "the sender never waited");
+        assert_eq!(MB.waiting.load(SeqCst), 0);
     }
 }

@@ -27,13 +27,16 @@ struct Slot<T> {
 ///
 /// # Invariants
 ///
-/// Voor slot `i` met positie `pos` (`pos % N == i`): `seq == pos` betekent
-/// leeg en beschikbaar voor de producer die `pos` wint; `seq == pos + 1`
+/// Voor slot `i` met positie `pos` (`pos % N == i`): `seq == 2 pos` betekent
+/// leeg en beschikbaar voor de producer die `pos` wint; `seq == 2 pos + 1`
 /// betekent gevuld en beschikbaar voor de consument die `pos` wint; de
-/// consument zet `seq` daarna op `pos + N` voor de volgende ronde. Er staan
-/// nooit meer dan `N` elementen in de rij (`enq - deq <= N`): de producer
-/// toetst dat expliciet, want bij `N == 1` is "gevuld voor `pos`" hetzelfde
-/// getal als "leeg voor `pos + 1`" (zie [`Mailbox::try_send`]).
+/// consument zet `seq` daarna op `2 (pos + N)` voor de volgende ronde. Er
+/// staan nooit meer dan `N` elementen in de rij (`enq - deq <= N`).
+///
+/// Het dubbele volgnummer is er voor `N == 1`. Vyukov telt `pos` en
+/// `pos + 1`, en dan is "gevuld voor `pos`" hetzelfde getal als "leeg voor
+/// `pos + 1`" (zie [`Mailbox::try_send`]). Even is leeg, oneven gevuld: zo
+/// verwart geen enkele `N` de twee.
 pub struct Mailbox<T, const N: usize> {
     slots: [Slot<T>; N],
     enq: AtomicUsize,
@@ -61,7 +64,7 @@ impl<T, const N: usize> Mailbox<T, N> {
         }; N];
         let mut i = 0;
         while i < N {
-            slots[i].seq = AtomicUsize::new(i);
+            slots[i].seq = AtomicUsize::new(2 * i);
             i += 1;
         }
         Self {
@@ -85,12 +88,19 @@ impl<T, const N: usize> Mailbox<T, N> {
     /// van de `Ack` van de switch, na twee geadopteerde `Attach`-en op één
     /// `Ack`. Een verouderde `deq` maakt de toets alleen strenger: vol
     /// zeggen waar net plaats kwam, nooit andersom.
+    ///
+    /// De toets alleen was niet genoeg (19-12): de consument zet `deq` vóór
+    /// hij het slot leest, en een zender op een andere core zag dan zijn
+    /// eigen vorige `seq` als "leeg", schreef het slot over terwijl de
+    /// consument het nog las, en daarna stond `seq` voor beide kanten op
+    /// "niet jouw beurt". Het dubbele volgnummer (de invariant) sluit dat;
+    /// de toets blijft als vangrail.
     pub fn try_send(&self, v: T) -> Result<(), Full<T>> {
         let mut pos = self.enq.load(Relaxed);
         loop {
             let slot = &self.slots[pos % N];
             let seq = slot.seq.load(Acquire);
-            let dif = seq.wrapping_sub(pos) as isize;
+            let dif = seq.wrapping_sub(pos.wrapping_mul(2)) as isize;
             if dif == 0 {
                 if pos.wrapping_sub(self.deq.load(Acquire)) >= N {
                     return Err(Full(v));
@@ -101,9 +111,9 @@ impl<T, const N: usize> Mailbox<T, N> {
                     .is_ok()
                 {
                     // SAFETY: wij wonnen positie `pos`, dus dit slot is van
-                    // ons tot we `seq` op `pos + 1` zetten (invariant).
+                    // ons tot we `seq` op `2 pos + 1` zetten (invariant).
                     unsafe { (*slot.val.get()).write(v) };
-                    slot.seq.store(pos.wrapping_add(1), Release);
+                    slot.seq.store(pos.wrapping_mul(2).wrapping_add(1), Release);
                     self.rx.wake();
                     return Ok(());
                 }
@@ -121,17 +131,17 @@ impl<T, const N: usize> Mailbox<T, N> {
         loop {
             let slot = &self.slots[pos % N];
             let seq = slot.seq.load(Acquire);
-            let dif = seq.wrapping_sub(pos.wrapping_add(1)) as isize;
+            let dif = seq.wrapping_sub(pos.wrapping_mul(2).wrapping_add(1)) as isize;
             if dif == 0 {
                 if self
                     .deq
                     .compare_exchange_weak(pos, pos.wrapping_add(1), Relaxed, Relaxed)
                     .is_ok()
                 {
-                    // SAFETY: `seq == pos + 1`: het slot is gevuld en wij
+                    // SAFETY: `seq == 2 pos + 1`: het slot is gevuld en wij
                     // wonnen positie `pos`, dus we nemen het precies één keer.
                     let v = unsafe { (*slot.val.get()).assume_init_read() };
-                    slot.seq.store(pos.wrapping_add(N), Release);
+                    slot.seq.store(pos.wrapping_add(N).wrapping_mul(2), Release);
                     return Some(v);
                 }
             } else if dif < 0 {
@@ -278,6 +288,44 @@ mod tests {
         }
         let sent: u64 = producers.into_iter().map(|h| h.join().unwrap()).sum();
         assert_eq!(got, sent);
+        assert!(MB.is_empty());
+    }
+
+    // Eén plaats, een zender en een consument op twee cores tegelijk. Tot
+    // 19-12 zette de consument `deq` vóór hij het slot las, en zag de zender
+    // het volgnummer van zijn eigen vorige element als "leeg": hij schreef
+    // het slot over terwijl de consument het nog las, en een element ging
+    // verloren (gemeten: element 23 138 van 200 000 kwam nooit aan), of
+    // bleven beide kanten voor altijd draaien (het slot terug op "leeg" voor
+    // een positie die al voorbij was).
+    #[test]
+    fn one_place_across_two_cores_keeps_every_element() {
+        use std::time::{Duration, Instant};
+        const N: u64 = 200_000;
+        static MB: Mailbox<u64, 1> = Mailbox::new();
+        let t0 = Instant::now();
+        let stuck = move || t0.elapsed() > Duration::from_secs(20);
+        let sender = std::thread::spawn(move || {
+            for i in 0..N {
+                let mut v = i;
+                while let Err(Full(back)) = MB.try_send(v) {
+                    assert!(!stuck(), "the sender spins at {i}");
+                    v = back;
+                    std::hint::spin_loop();
+                }
+            }
+        });
+        for i in 0..N {
+            let got = loop {
+                if let Some(v) = MB.try_recv() {
+                    break v;
+                }
+                assert!(!stuck(), "the receiver spins at {i}");
+                std::hint::spin_loop();
+            };
+            assert_eq!(got, i, "an element was lost or overwritten");
+        }
+        sender.join().unwrap();
         assert!(MB.is_empty());
     }
 }

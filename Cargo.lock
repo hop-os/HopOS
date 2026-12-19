@@ -43,6 +43,7 @@ dependencies = [
  "applib",
  "dev",
  "netdev",
+ "sync",
 ]
 
 [[package]]

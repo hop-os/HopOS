@@ -11,9 +11,15 @@
 //! langer is dan de buffer gaat in stukken van 224 bytes de ring op. Een
 //! lege regel is geen record.
 //!
+//! Een secundaire core van een SMP-app schrijft de outbox niet (die heeft
+//! één producer, de primaire): zijn regels gaan zijn eigen ring in, en de
+//! primaire zet ze over ([`crate::corelog`]). De weg van de primaire zelf is
+//! daar niet langer of trager door geworden.
+//!
 //! Dit module bezit niets: de outbox-producer is van het [`App`](crate::App),
 //! en `log!` leent hem daar voor de duur van één bericht.
 
+use crate::corelog::CoreTx;
 use crate::ring::{Kind, Writer};
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -32,9 +38,36 @@ pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
 /// De port van `printk`: de regels kunnen van een paniek komen, dus hier
 /// staat niets dat alloceert of wacht.
 pub struct Printk<'w> {
-    out: Option<&'w mut Writer>,
+    out: Out<'w>,
     buf: [u8; LINE_MAX],
     n: usize,
+}
+
+/// Waar de regels van een [`Printk`] heen gaan.
+enum Out<'w> {
+    /// De outbox (`None`: alles wordt geteld als gedropt).
+    Outbox(Option<&'w mut Writer>),
+    /// De ring van secundaire core `.1` (`None`: geteld als verloren).
+    Core(Option<&'w mut CoreTx>, usize),
+}
+
+/// Schrijft `line` als één record naar `out`, de outbox, en belt de kern
+/// als de ring leeg was. Past hij niet (vol, of geen outbox), dan telt
+/// [`DROPPED`].
+pub(crate) fn put(out: Option<&mut Writer>, line: &[u8]) {
+    match out.map(|w| w.write(Kind::LOG, line)) {
+        Some(Ok(was_empty)) => {
+            WRITTEN.fetch_add(1, Relaxed);
+            // De kern leest de outbox op een bel: leeg naar niet-leeg
+            // is precies het moment om te bellen, en niet vaker.
+            if was_empty {
+                crate::net::outbox_kick();
+            }
+        }
+        Some(Err(_)) | None => {
+            DROPPED.fetch_add(1, Relaxed);
+        }
+    }
 }
 
 impl<'w> Printk<'w> {
@@ -42,7 +75,17 @@ impl<'w> Printk<'w> {
     #[must_use]
     pub const fn new(out: Option<&'w mut Writer>) -> Self {
         Self {
-            out,
+            out: Out::Outbox(out),
+            buf: [0; LINE_MAX],
+            n: 0,
+        }
+    }
+
+    /// Een lege regel naar de ring van secundaire core `core` (`None`:
+    /// alles wordt geteld als verloren).
+    const fn to_core(tx: Option<&'w mut CoreTx>, core: usize) -> Self {
+        Self {
+            out: Out::Core(tx, core),
             buf: [0; LINE_MAX],
             n: 0,
         }
@@ -72,18 +115,10 @@ impl<'w> Printk<'w> {
         let Some(line) = self.buf.get(..n).filter(|l| !l.is_empty()) else {
             return;
         };
-        match self.out.as_mut().map(|w| w.write(Kind::LOG, line)) {
-            Some(Ok(was_empty)) => {
-                WRITTEN.fetch_add(1, Relaxed);
-                // De kern leest de outbox op een bel: leeg naar niet-leeg
-                // is precies het moment om te bellen, en niet vaker.
-                if was_empty {
-                    crate::net::outbox_kick();
-                }
-            }
-            Some(Err(_)) | None => {
-                DROPPED.fetch_add(1, Relaxed);
-            }
+        match &mut self.out {
+            Out::Outbox(w) => put(w.as_deref_mut(), line),
+            Out::Core(Some(tx), _) => tx.put(line),
+            Out::Core(None, core) => crate::corelog::lost(*core),
         }
     }
 }
@@ -103,6 +138,11 @@ pub fn emit_to(out: Option<&mut Writer>, args: fmt::Arguments<'_>) {
     write_lines(Printk::new(out), args);
 }
 
+/// Schrijft `args` als logregel(s) naar de ring van secundaire core `core`.
+pub(crate) fn emit_core(tx: Option<&mut CoreTx>, core: usize, args: fmt::Arguments<'_>) {
+    write_lines(Printk::to_core(tx, core), args);
+}
+
 fn write_lines(mut p: Printk<'_>, args: fmt::Arguments<'_>) {
     // `Printk::write_str` faalt nooit; een fout kan alleen uit een
     // `Display`-impl komen, en dan is wat er al staat nog steeds de regel.
@@ -115,12 +155,13 @@ fn write_lines(mut p: Printk<'_>, args: fmt::Arguments<'_>) {
 /// `Display` die zelf logt, een paniek midden in een logregel), wordt het
 /// bericht gedropt en geteld.
 ///
-/// Een secundaire core van een SMP-app logt niet: de outbox heeft één
-/// producer, de primaire ([`crate::smp`]). Zijn regel wordt gedropt en
-/// geteld.
+/// Op een secundaire core van een SMP-app gaat het bericht de ring van die
+/// core in, en de primaire zet het over naar de outbox
+/// ([`crate::corelog`]): in volgorde per core, en bij een volle ring
+/// gedropt, geteld en met het aantal gemeld (`HOPOS_APP_LOG_DROPPED`).
 pub fn emit(args: fmt::Arguments<'_>) {
     if !crate::smp::on_primary() {
-        DROPPED.fetch_add(1, Relaxed);
+        crate::corelog::emit(args);
         return;
     }
     match crate::rt::app() {
@@ -133,7 +174,7 @@ pub fn emit(args: fmt::Arguments<'_>) {
 ///
 /// Engels, één regel, met marker en getallen (handboek §10). Alloceert niet
 /// en wacht niet; bij een volle ring wordt de regel gedropt en geteld in
-/// [`log::DROPPED`](crate::log::DROPPED).
+/// [`log::DROPPED`](crate::log::DROPPED). Mag van elke core van de app.
 #[macro_export]
 macro_rules! log {
     ($($arg:tt)*) => {

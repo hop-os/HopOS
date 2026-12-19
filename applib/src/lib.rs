@@ -10,6 +10,7 @@
 //! - [`App`]: het handvat. Bezit de outbox-producer, de control-page-toegang
 //!   en de env; meldt READY en draait de heartbeat.
 //! - [`log!`]: logregels naar de outbox, zonder allocatie, droppen bij vol.
+//!   Van een secundaire core via zijn eigen ring ([`corelog`]).
 //! - [`main!`]: de main-schil. `_start`, de stack, de heap, de executor van
 //!   de app-core, en dan de `async fn` van de app.
 //! - [`AppSleeper`]: de idle van de app-core (WFE, of de yield naar EL2 op
@@ -27,7 +28,8 @@
 //!   control-page legt (`CTRL_RNG_SEED`) en eigen jitter, met één luide
 //!   regel over de bron (`HOPOS_APP_RNG`).
 //! - [`smp`]: meer cores voor één app (`cores: N` in de jobspec): één
-//!   executor per core en [`smp::spawn_on`].
+//!   executor per core en [`smp::spawn_on`]; een waker wekt ook een core
+//!   die in de switcher slaapt.
 //! - [`text`]: tekst schrijven zonder te groeien, en JSON-strings.
 //! - [`burn`]: de rekenburst van bench en vitals.
 //!
@@ -60,6 +62,7 @@ pub mod burn;
 pub mod clock;
 #[cfg(feature = "media")]
 pub mod codec;
+pub mod corelog;
 pub mod ctrl;
 #[cfg(feature = "gui")]
 pub mod fb;

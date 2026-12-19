@@ -27,7 +27,9 @@
 //! - `SMP`: de app draait met `cores: 2` of meer. Een taak op core 1 hoogt
 //!   een teller op en alloceert, terwijl core 0 de outbox schrijft; de
 //!   teller moet lopen terwijl core 0 bezig is, en de heap moet heel zijn
-//!   (`HOPOS_APPSPIKE_SMP`).
+//!   (`HOPOS_APPSPIKE_SMP`). Daarna logt core 1 zelf, ook meer dan zijn
+//!   ring houdt (`HOPOS_APPSPIKE_SMPLOG`), en wekken de twee cores elkaars
+//!   taak uit de slaap, met de tijd die dat kost (`HOPOS_APPSPIKE_SMPWAKE`).
 //! - `SHARE`: de app is lid van een sharegroup met een buur op dezelfde
 //!   app-core. Hij wacht tot de kern `CTRL_SHARED` zet (de buur is er) en
 //!   telt dan zijn beurten: elke idle-ronde is een yield naar de switcher,
@@ -71,13 +73,14 @@ use alloc::vec::Vec;
 use applib::appnet::{self, TcpStream};
 use applib::heap::Heap;
 use applib::net::{self, Nic};
-use applib::{App, AppStatus, EXEC, clock, heap::HEAP, log, smp, sys};
+use applib::{App, AppStatus, EXEC, clock, corelog, heap::HEAP, log, smp, sys};
 use core::sync::atomic::{
     AtomicBool, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
 use core::time::Duration;
 use netdev::Device;
+use sync::{Either, Signal, select};
 
 applib::main!(spike);
 
@@ -300,6 +303,155 @@ async fn smp_role(app: &'static App, s: &mut Score) {
             lock.taken,
             lock.contended,
             lock.longest_spin
+        ),
+    );
+    smp_log(s).await;
+    smp_wake(app, s).await;
+}
+
+/// Regels die core 1 schrijft terwijl core 0 zijn ring leegt.
+const CORE_LINES: u64 = 16;
+/// De vloed van core 1: meer dan zijn ring houdt, terwijl core 0 niet leegt.
+const FLOOD: u64 = 200;
+/// Core 1 is klaar met zijn regels.
+static SMP_SAID: AtomicBool = AtomicBool::new(false);
+
+/// Wacht tot `done()`, hoogstens [`SMP_WAIT`], en zegt of het lukte.
+async fn smp_until(done: impl Fn() -> bool) -> bool {
+    let t0 = clock::now_ns();
+    while !done() {
+        if clock::now_ns().saturating_sub(t0) > SMP_WAIT.as_nanos() as u64 {
+            return false;
+        }
+        EXEC.after(Duration::from_millis(1)).await;
+    }
+    true
+}
+
+/// De logtoets van SMP: core 1 logt zelf. Eerst [`CORE_LINES`] regels die
+/// core 0 overzet naar de outbox, dan een vloed van [`FLOOD`] terwijl core 0
+/// de core vasthoudt: de ring houdt er `corelog::LINES`, de rest valt weg,
+/// wordt geteld, en applib zegt het in één regel
+/// (`HOPOS_APP_LOG_DROPPED`). Tot 19-12 viel elke regel van core 1 weg.
+async fn smp_log(s: &mut Score) {
+    let written = || log::WRITTEN.load(Relaxed);
+    let lost = || corelog::LOST[1].load(Relaxed);
+    let (w0, l0) = (written(), lost());
+    let said = smp::spawn_on(1, async {
+        for i in 1..=CORE_LINES {
+            log!(
+                "HOPOS_APPSPIKE_SMP_CORE_LINE {i}/{CORE_LINES} from core {}",
+                smp::current()
+            );
+        }
+    });
+    let arrived = said.is_ok() && smp_until(|| written() - w0 >= CORE_LINES).await;
+    let (w1, l1) = (written(), lost());
+    let flood = smp::spawn_on(1, async {
+        for i in 1..=FLOOD {
+            log!("HOPOS_APPSPIKE_SMP_FLOOD {i}/{FLOOD}");
+        }
+        SMP_SAID.store(true, Release);
+    });
+    // Zonder yield: de taak die de ring leegt, komt niet aan de beurt.
+    let t0 = clock::now_ns();
+    while flood.is_ok()
+        && !SMP_SAID.load(Acquire)
+        && clock::now_ns().saturating_sub(t0) < SMP_WAIT.as_nanos() as u64
+    {
+        core::hint::spin_loop();
+    }
+    let kept = corelog::LINES as u64;
+    // De regels die bleven, en de regel over het gat.
+    let drained = smp_until(|| written() - w1 > kept).await;
+    let dropped = lost() - l1;
+    s.check(
+        "SMPLOG",
+        arrived && drained && l1 == l0 && dropped == FLOOD - kept,
+        format_args!(
+            "core1_lines={} lost_before={} flood={FLOOD} kept={} dropped={dropped} want_dropped={}",
+            w1 - w0,
+            l1 - l0,
+            written() - w1 - 1,
+            FLOOD - kept
+        ),
+    );
+}
+
+/// Hoe vaak de wektoets elke kant op wekt.
+const WAKES: usize = 20;
+/// De slaap tussen twee wekken: langer dan de vangrail van een secundaire
+/// (`smp::SECONDARY_NAP`), dus beide cores slapen als de bel gaat.
+const WAKE_GAP: Duration = Duration::from_millis(25);
+/// Hoe lang core 0 op het antwoord wacht.
+const WAKE_LIMIT: Duration = Duration::from_millis(500);
+/// De mediaan die de wektoets van elke kant eist, in µs: een kwart van de
+/// vangrail. Zonder de kick in de waker is de mediaan naar core 1 de halve
+/// vangrail (5 ms).
+const WAKE_MEDIAN_US: u64 = 2_500;
+
+/// De bel van core 0 naar de taak op core 1, en die terug.
+static PING: Signal = Signal::new();
+static PONG: Signal = Signal::new();
+/// Wanneer de taak op core 1 de bel hoorde, en wanneer hij terugbelde.
+static HEARD_NS: AtomicU64 = AtomicU64::new(0);
+static PONG_NS: AtomicU64 = AtomicU64::new(0);
+
+/// De taak op core 1: wacht op de bel en belt terug.
+async fn smp_echo() {
+    loop {
+        PING.wait().await;
+        HEARD_NS.store(clock::now_ns(), Release);
+        PONG_NS.store(clock::now_ns(), Release);
+        PONG.set();
+    }
+}
+
+/// Het kleinste, de mediaan en het grootste van `ns`, in µs.
+fn spread(ns: &mut [u64]) -> (u64, u64, u64) {
+    ns.sort_unstable();
+    let at = |i: usize| ns.get(i).copied().unwrap_or(0) / 1000;
+    (at(0), at(ns.len() / 2), at(ns.len().saturating_sub(1)))
+}
+
+/// De wektoets van SMP: een taak op core 1 wacht op een `Signal`, core 0
+/// belt hem terwijl core 1 slaapt, en de taak belt core 0 terug terwijl die
+/// slaapt. Gemeten wordt van de bel tot de taak draait, elke kant op. In
+/// yield-modus (QEMU virt, Apple) slaapt een core in de switcher, en alleen
+/// de kick van de waker haalt hem daar vóór zijn wektijd uit.
+async fn smp_wake(app: &'static App, s: &mut Score) {
+    if let Err(e) = smp::spawn_on(1, smp_echo()) {
+        s.check("SMPWAKE", false, format_args!("spawn_on(1): {e}"));
+        return;
+    }
+    let kicks = smp::WAKER_KICKS.load(Relaxed);
+    let (mut down, mut up) = ([0u64; WAKES], [0u64; WAKES]);
+    let mut late = 0u32;
+    for (d, u) in down.iter_mut().zip(up.iter_mut()) {
+        EXEC.after(WAKE_GAP).await;
+        let t0 = clock::now_ns();
+        PING.set();
+        if let Either::Right(()) = select(PONG.wait(), EXEC.after(WAKE_LIMIT)).await {
+            late += 1;
+        }
+        let t2 = clock::now_ns();
+        *d = HEARD_NS.load(Acquire).saturating_sub(t0);
+        *u = t2.saturating_sub(PONG_NS.load(Acquire));
+    }
+    let (d, u) = (spread(&mut down), spread(&mut up));
+    s.check(
+        "SMPWAKE",
+        late == 0 && d.1 < WAKE_MEDIAN_US && u.1 < WAKE_MEDIAN_US,
+        format_args!(
+            "wakes={WAKES} yield={} to_core1_us={}/{}/{} to_core0_us={}/{}/{} (min/median/max) late={late} waker_kicks={}",
+            app.ctrl().is_yield_mode() || app.ctrl().is_shared(),
+            d.0,
+            d.1,
+            d.2,
+            u.0,
+            u.1,
+            u.2,
+            smp::WAKER_KICKS.load(Relaxed) - kicks
         ),
     );
 }

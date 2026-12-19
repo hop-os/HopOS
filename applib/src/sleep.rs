@@ -269,7 +269,10 @@ impl<I: Idle> AppSleeper<I> {
             // pingpong. Op de OS-core bezorgt de kern na deze yield ook wat
             // er op de TX-ring ligt: een uitgestelde kick vervalt.
             crate::net::owed_by_yield();
-            return self.idle.hvc_yield(deadline);
+            // Een waker op een andere core van de app moet weten dat hij
+            // ons hier uit moet halen (crate::smp, "Het wekken").
+            let idle = &mut self.idle;
+            return crate::smp::nap_in_yield(0, ready, || idle.hvc_yield(deadline));
         }
         // Een WFE geeft de core niet terug: wie nog een kick schuldig is,
         // kickt nu.

@@ -140,9 +140,15 @@ impl App {
     /// `Display` die zelf logt, een paniek midden in een regel), dan wordt
     /// gedropt en geteld.
     pub fn log(&self, args: fmt::Arguments<'_>) {
+        self.with_outbox(|out| log::emit_to(out, args));
+    }
+
+    /// Leent de outbox aan `f` voor de duur van één aanroep (`None` als hij
+    /// al geleend is). Alleen op de primaire core.
+    pub(crate) fn with_outbox<R>(&self, f: impl FnOnce(Option<&mut Writer>) -> R) -> R {
         match self.outbox.try_borrow_mut() {
-            Ok(mut w) => log::emit_to(Some(&mut w), args),
-            Err(_) => log::emit_to(None, args),
+            Ok(mut w) => f(Some(&mut w)),
+            Err(_) => f(None),
         }
     }
 

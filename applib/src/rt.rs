@@ -832,9 +832,14 @@ mod panic {
     /// de stage-2-intrekking niet meer voelde (19-07).
     #[panic_handler]
     fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
-        // Een secundaire core van een SMP-app: niet over de outbox (die heeft
-        // één producer, de primaire), alleen tellen en de core teruggeven.
+        // Een secundaire core van een SMP-app: de reden zijn eigen ring in
+        // (de primaire zet hem over, crate::corelog), tellen en de core
+        // teruggeven. De app leeft door op zijn andere cores.
         if !crate::smp::on_primary() {
+            crate::log::emit(format_args!(
+                "panic on core {}: {info} HOPOS_APP_PANIC_CORE",
+                crate::smp::current()
+            ));
             crate::smp::secondary_panicked();
         }
         // De outbox: de stack wordt na dit punt niet meer gepompt.

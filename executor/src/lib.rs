@@ -5,6 +5,9 @@
 //! hij het board te slapen tot de vroegste deadline of tot een wek. Een
 //! wek is één bit (in [`Executor::ready`], het bit van zijn slot) plus
 //! `dev::notify`, en dat mag uit een ISR of van een andere core komen.
+//! Slaapt de core waar een SEV hem niet haalt (een app-core die zijn beurt
+//! aan de switcher gaf), dan geeft de binary een eigen wek mee
+//! ([`Executor::set_remote`], [`Remote`]).
 //!
 //! Een ronde kost wat er klaar staat, niet de grootte van de tabel: de
 //! bits staan in acht woorden, en een ronde leest die en pollt alleen wat
@@ -75,7 +78,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::sync::atomic::{
     AtomicPtr, AtomicU64, AtomicUsize,
-    Ordering::{AcqRel, Acquire, Relaxed, Release},
+    Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst},
 };
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use core::time::Duration;
@@ -177,12 +180,45 @@ pub struct LongestPoll {
     pub task: &'static str,
 }
 
+/// De wek van een executor waarvan de core kan slapen waar een SEV hem niet
+/// haalt: wat de waker roept in plaats van `dev::notify`, nadat hij het bit
+/// van de taak zette.
+///
+/// De executor weet niet hoe zijn core slaapt; de binary wel. In een
+/// SMP-app in yield-modus slaapt een core op EL2 in de switcher, en die
+/// hervat hem pas op zijn wektijd of op een HVC van een sibling. Een waker
+/// op een andere core deed alleen de SEV, en de taak wachtte dan tot de
+/// vangrail van de slaper (10 ms, applib `SECONDARY_NAP`), of op de
+/// primaire tot zijn volgende timer. QEMU virt 19-12, 20 wekken per kant
+/// naar een slapende core: mediaan 5,5 ms naar de secundaire en 19,5 ms
+/// naar de primaire; met deze haak 0,12 en 0,13 ms.
+///
+/// # Het contract van `wake`
+///
+/// - Hij mag van elke core komen en raakt alleen atomics en het ijzer.
+/// - Hij doet zelf de bel van `dev::notify` (een core in WFE hoort alleen
+///   die).
+/// - Het bit staat al, met `SeqCst` gezet: een slaper die eerst zijn vlag
+///   zet (`SeqCst`), dan een `fence(SeqCst)` doet en dan pas `ready()`
+///   toetst, en een `wake` die die vlag met `SeqCst` leest, missen elkaar
+///   nooit allebei.
+#[derive(Debug)]
+pub struct Remote {
+    /// De wek, met [`Remote::core`].
+    pub wake: fn(usize),
+    /// Welke core: het argument van [`Remote::wake`].
+    pub core: usize,
+}
+
 struct Slot {
     /// Het woord in [`Executor::ready`] en het bit van dit slot daarin: wat
     /// de waker zet. Gezet bij het plaatsen van een taak, vóór er een waker
     /// van bestaat (en elke keer dezelfde waarde).
     word: AtomicPtr<AtomicU64>,
     bit: AtomicU64,
+    /// De wek van de executor van dit slot ([`Executor::set_remote`]), of
+    /// nul: dan `dev::notify`. Gezet bij het plaatsen, zoals `word`.
+    remote: AtomicPtr<Remote>,
     task: RefCell<Option<Task>>,
     /// De taak van dit slot wordt nu gepolld (hij is even uit `task`). Een
     /// nieuwe taak mag hier dan niet in: de lopende poll zet zijn taak na
@@ -202,6 +238,7 @@ impl Slot {
         Self {
             word: AtomicPtr::new(core::ptr::null_mut()),
             bit: AtomicU64::new(0),
+            remote: AtomicPtr::new(core::ptr::null_mut()),
             task: RefCell::new(None),
             polling: Cell::new(false),
             name: Cell::new(""),
@@ -225,12 +262,21 @@ unsafe fn wake(p: *const ()) {
     // executor die voor altijd leeft (`&'static self`).
     let slot = unsafe { &*p.cast::<Slot>() };
     let word = slot.word.load(Acquire);
+    let remote = slot.remote.load(Acquire);
+    // Met een eigen wek het bit met `SeqCst` (het contract van `Remote`); op
+    // arm64 dezelfde instructie met een acquire erbij. Zonder: zoals altijd.
+    let order = if remote.is_null() { Release } else { SeqCst };
     if !word.is_null() {
         // SAFETY: `word` wijst naar een woord van `Executor::ready` in
         // dezelfde executor, die voor altijd leeft.
-        unsafe { &*word }.fetch_or(slot.bit.load(Relaxed), Release);
+        unsafe { &*word }.fetch_or(slot.bit.load(Relaxed), order);
     }
-    dev::notify();
+    // SAFETY: een gezette `remote` komt uit `Executor::set_remote` en is
+    // een `&'static Remote`.
+    match unsafe { remote.as_ref() } {
+        Some(r) => (r.wake)(r.core),
+        None => dev::notify(),
+    }
 }
 
 unsafe fn drop_waker(_: *const ()) {}
@@ -267,6 +313,8 @@ pub struct Executor<const TASKS: usize = 512, const TIMERS: usize = 256> {
     claimed: AtomicUsize,
     /// De gereed-bits: bit `i % 64` van woord `i / 64` is slot `i`.
     ready: [AtomicU64; READY_WORDS],
+    /// De wek van deze executor ([`Self::set_remote`]), of nul.
+    remote: AtomicPtr<Remote>,
     /// Zo groot als de takentabel: bij boot spawnt de kern één servicer per
     /// slot vóór de eerste ronde van de executor, en de Altra heeft er 128
     /// (03-10, de eerste v3-boot: bus van 64 vol, "first placement not
@@ -340,6 +388,7 @@ impl<const TASKS: usize, const TIMERS: usize> Executor<TASKS, TIMERS> {
         Self {
             slots: [const { Slot::new() }; TASKS],
             ready: [const { AtomicU64::new(0) }; READY_WORDS],
+            remote: AtomicPtr::new(core::ptr::null_mut()),
             chunks: [const { AtomicPtr::new(core::ptr::null_mut()) }; READY_WORDS],
             claimed: AtomicUsize::new(0),
             spawn: Mailbox::new(),
@@ -368,6 +417,14 @@ impl<const TASKS: usize, const TIMERS: usize> Executor<TASKS, TIMERS> {
     /// Zet de klok. Vóór de eerste `after`; het board doet dit bij boot.
     pub fn set_clock(&self, c: Clock) {
         self.clock.set(Some(c));
+    }
+
+    /// Geeft de wakers van deze executor een eigen wek ([`Remote`]) in
+    /// plaats van `dev::notify`. Vóór de eerste ronde: een taak die al een
+    /// plaats heeft, houdt de wek van toen hij geplaatst werd.
+    pub fn set_remote(&self, remote: &'static Remote) {
+        self.remote
+            .store(core::ptr::from_ref(remote).cast_mut(), Release);
     }
 
     /// Nu, in nanoseconden; 0 zolang er geen klok is.
@@ -551,6 +608,7 @@ impl<const TASKS: usize, const TIMERS: usize> Executor<TASKS, TIMERS> {
                     slot.name.set(name);
                     let word = &self.ready[i / 64];
                     slot.bit.store(1 << (i % 64), Relaxed);
+                    slot.remote.store(self.remote.load(Acquire), Release);
                     slot.word
                         .store(core::ptr::from_ref(word).cast_mut(), Release);
                     word.fetch_or(1 << (i % 64), Release);
@@ -878,6 +936,37 @@ mod tests {
         assert!(SAW[0].load(SeqCst), "de eerste ziet de tweede");
         assert!(!SAW[1].load(SeqCst), "na de laatste komt niemand meer");
         assert!(!e.has_ready(), "buiten de ronde telt alleen het woord");
+    }
+
+    // Met een eigen wek roept de waker die, met de core van de executor, in
+    // plaats van de bel; het bit zet hij zelf. Zonder (de kern) verandert
+    // er niets.
+    #[test]
+    fn a_remote_wake_is_called_with_its_core_and_the_bit_is_set() {
+        static BELL: Signal = Signal::new();
+        static POLLS: AtomicU64 = AtomicU64::new(0);
+        static WOKEN: AtomicU64 = AtomicU64::new(0);
+        fn wake(core: usize) {
+            WOKEN.fetch_add(core as u64, SeqCst);
+        }
+        static REMOTE: Remote = Remote { wake, core: 7 };
+        let e = exec();
+        e.set_remote(&REMOTE);
+        e.spawn(async {
+            loop {
+                POLLS.fetch_add(1, SeqCst);
+                BELL.wait().await;
+            }
+        })
+        .unwrap();
+        assert!(e.step());
+        assert!(!e.has_ready());
+        assert_eq!(WOKEN.load(SeqCst), 0);
+        BELL.set();
+        assert_eq!(WOKEN.load(SeqCst), 7);
+        assert!(e.has_ready());
+        assert!(e.step());
+        assert_eq!(POLLS.load(SeqCst), 2);
     }
 
     #[test]

@@ -277,7 +277,9 @@ de RX-deurbel en yieldt dan (HVC #1) of wacht op WFE.
 Wat een app verder krijgt: een leannet-stack per app (`appnet.rs`: IP en MAC
 uit het slotnummer, de kern als gateway, DNS-stub, TCP/UDP/UDP6-handvatten),
 de system-API-client (`sys.rs`), de store (`store.rs`), SMP met één executor
-per core (`smp.rs`), `log!` naar de outbox, een ChaCha20-DRBG (`rand.rs`),
+per core (`smp.rs`; een waker kickt een core die in de switcher slaapt),
+`log!` naar de outbox (van een secundaire core via zijn eigen ring,
+`corelog.rs`), een ChaCha20-DRBG (`rand.rs`),
 het glas en de invoer (`fb.rs`), de codec-client (`codec.rs`) en `stacktask`
 voor synchrone C-code. Alle getallen van het contract komen uit `abi` via
 `applib/src/contract.rs`.
@@ -474,7 +476,7 @@ in.
 | `bounded` (0,3k) | `BoundedVec<T, N>`, `Full<T>` en `Text<N>` (`fmt::Write` op een vaste buffer). Geen map, set of ringbuffer. | 35 bestanden |
 | `sync` (1,5k) | `Signal`, `Stop`, `AtomicWaker`, `WakerSet`, `spsc::Channel`, `mpsc::Mailbox`, `Local`/`LocalCell`, `select`, `Futures` (futures zonder heap; tot 04-10 `Pool`), `Doors` (werkers met een acceptor), `Timer`, `yield_now`, `Oneshot` met `oneshot::call` (verzoek en antwoord). Geen mutex. | overal |
 | `heap` (1,2k) | De allocator van kern en apps: vrije lijsten met grenslabels, klassen per 16 bytes tot 1 KiB, `HeapLock` (spinslot met core-id). | `board/src/heap.rs`, `applib/src/heap.rs` |
-| `executor` (0,8k) | Eén per core: taken in een box, timerwiel, ready-bits, `Sleeper`-trait, uitstelbare timers, `ExecTimer`. | hopos, applib, net |
+| `executor` (0,8k) | Eén per core: taken in een box, timerwiel, ready-bits, `Sleeper`-trait, uitstelbare timers, `ExecTimer`, `Remote` (de wek naar een core die een SEV niet haalt). | hopos, applib, net |
 | `abi` (7k) | Zie §4.5. `forbid(unsafe)`. | kern, net, cpu, boards, applib, hopos, gui |
 | `netdev` (0,1k) | Het NIC-contract: `transmit`, `receive`, `flush`, `mac`, `irq`, `stats`; `IrqAck` en `AckSlot` voor de ack van de lijn. | 7 NIC-drivers, net, applib |
 | `blkdev` (1,3k) | Het blokcontract: `AsyncBlockDevice` (tickets; zonder tags één, ticket 0), `Disk`, `Pace`, `Queue` als enige voorkant, `BlockIo` voor hopfs. | nvme, virtioblk, hopos |

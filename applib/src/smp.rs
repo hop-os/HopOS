@@ -21,12 +21,15 @@
 //!   MPSC-rij, de enige plek van een executor die een andere core aanraakt);
 //! - tellers en vlaggen als atomics;
 //! - alloceren: de heap draagt daarvoor het slot uit §1.3
-//!   ([`crate::heap`]).
+//!   ([`crate::heap`]);
+//! - loggen: `log!` schrijft op een secundaire de ring van die core, en een
+//!   taak op core 0 zet de regels over naar de outbox ([`crate::corelog`]);
+//! - een taak op een andere core wekken met diens waker: een bericht in een
+//!   `sync::mpsc::Mailbox`, een antwoord in een `sync::Oneshot`, een
+//!   `sync::Signal`.
 //!
-//! Wat hij NIET doet: loggen (de outbox heeft één producer, de primaire; een
-//! regel van een secundaire wordt gedropt en geteld), het `App` aanraken, of
-//! een `Local` van een andere core lenen. Een resultaat gaat als atomic of
-//! als taak terug naar core 0.
+//! Wat hij NIET doet: het `App` aanraken (de outbox heeft één producer, de
+//! primaire), of een `Local` van een andere core lenen.
 //!
 //! Het wekken: een core die idle is, slaapt op EL2 in de switcher, met een
 //! wektijd; een SEV wekt de switcher, maar die hervat alleen wie aan de
@@ -34,6 +37,18 @@
 //! (de switcher zet diens wek-latch en wektijd op nu) en daarna de SEV. Het
 //! wekdoel van elke context staat er vanaf de bouw (de kern, `arm_smp`),
 //! dus ook een wek vóór de eerste yield komt aan.
+//!
+//! De waker van een taak doet dat zelf, en alleen als het moet. Een core
+//! die zijn beurt aan de switcher gaat geven, zet eerst zijn vlag in
+//! [`ASLEEP`] en toetst dan zijn werk nog één keer ([`nap_in_yield`]); de
+//! waker zet het bit van de taak en leest dan die vlag (`wake_core`, de
+//! `executor::Remote` van elke core). Staat hij, dan slaapt de doelcore of
+//! gaat hij dat doen, en volgt één [`kick`]; staat hij niet, dan draait de
+//! core (een waker op de eigen core ziet hem dus nooit staan) of slaapt hij
+//! in WFE, en is de SEV genoeg. De kosten zonder slapende doelcore: één
+//! lees. Tot 19-12 deed de waker alleen de SEV, en zag een core in de
+//! yield zijn taak pas op zijn wektijd, hoogstens [`SECONDARY_NAP`] later
+//! (de primaire: op zijn eerstvolgende timer).
 //!
 //! Wat in Go de grootste kostenpost van SMP was, vervalt: de GC van Go
 //! stopte bij een SMP-app élke core (stop-the-world met `preemptM` via
@@ -58,11 +73,12 @@ use core::fmt;
 use core::future::Future;
 use core::sync::atomic::{
     AtomicBool, AtomicU64,
-    Ordering::{Acquire, Relaxed, Release},
+    Ordering::{Acquire, Relaxed, Release, SeqCst},
+    fence,
 };
 use core::time::Duration;
 use dev::Pa;
-use executor::{Executor, Sleeper, SpawnError};
+use executor::{Executor, Remote, Sleeper, SpawnError};
 use sync::Local;
 
 /// Het grootste aantal cores van één app, de primaire meegeteld. De kern
@@ -77,8 +93,8 @@ pub const SMP_STACK: usize = 512 << 10;
 pub const BRING_UP_LIMIT: Duration = Duration::from_secs(2);
 
 /// De langste yield van een secundaire. In de yield maken alleen zijn
-/// wektijd en een HVC #4 van een sibling ([`kick`]) hem weer due; de SEV
-/// van een waker op een andere core of de kick van de kern bij een stop
+/// wektijd en een HVC #4 van een sibling ([`kick`]: een spawn, of de waker
+/// van een van zijn taken) hem weer due; de kick van de kern bij een stop
 /// niet. Deze grens is daar de vangrail, zoals de 10 ms van de OS-core
 /// (`TURN_CAP_NS`): "geen deadline" als oneindig lezen is geen zuinigheid
 /// maar een hang. In WFE geldt hij niet: daar ziet de lus elke wek en elke
@@ -109,15 +125,88 @@ static CTRL_PA: AtomicU64 = AtomicU64::new(0);
 static GRANTED: AtomicU64 = AtomicU64::new(1);
 
 /// De meetlat: taken naar een andere core, wekken, en panieken op een
-/// secundaire (die zet zijn core terug; de reden gaat niet over de outbox).
+/// secundaire (die zet zijn core terug).
 pub static REMOTE_SPAWNS: AtomicU64 = AtomicU64::new(0);
 /// Wekken naar een andere core (HVC #4 plus SEV).
 pub static KICKS: AtomicU64 = AtomicU64::new(0);
+/// Daarvan door een waker: een taak op een core die in de yield sliep.
+pub static WAKER_KICKS: AtomicU64 = AtomicU64::new(0);
 /// Panieken op een secundaire core.
 pub static SECONDARY_PANICS: AtomicU64 = AtomicU64::new(0);
 
 /// Of [`bring_up`] klaar is (gelukt of niet).
 static BRUNG_UP: AtomicBool = AtomicBool::new(false);
+
+/// Per core: hij geeft zijn beurt aan de switcher, of gaat dat nu doen.
+/// Alleen een HVC #4 haalt hem daar vóór zijn wektijd uit.
+///
+/// De core zelf zet zijn vlag en haalt hem weg ([`nap_in_yield`]); een
+/// waker die hem ziet staan, haalt hem ook weg en doet de ene kick
+/// (`wake_core`). Meer dan een vlag is het niet: het werk zelf staat in de
+/// gereed-bits van de executor.
+static ASLEEP: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+
+/// De wek van elke executor: `wake_core` met zijn core.
+static REMOTES: [Remote; MAX_CORES] = {
+    let mut r = [const {
+        Remote {
+            wake: wake_core,
+            core: 0,
+        }
+    }; MAX_CORES];
+    let mut k = 0;
+    while k < MAX_CORES {
+        r[k].core = k;
+        k += 1;
+    }
+    r
+};
+
+/// De wek van een waker naar een taak op core `k` (`executor::Remote`): de
+/// bel, en een kick als die core in de yield slaapt of gaat slapen.
+fn wake_core(k: usize) {
+    dev::notify();
+    if let Some(asleep) = ASLEEP.get(k)
+        && woke(asleep)
+    {
+        WAKER_KICKS.fetch_add(1, Relaxed);
+        kick(k);
+    }
+}
+
+/// Leest de vlag van een slaper, na het zetten van het werk: `true` als
+/// deze aanroeper hem zag staan en weghaalde, en dus de kick schuldig is.
+/// Eerst lezen: een core die draait, kost zo geen schrijf op zijn regel.
+fn woke(asleep: &AtomicBool) -> bool {
+    asleep.load(SeqCst) && asleep.swap(false, SeqCst)
+}
+
+/// De yield van core `k` naar de switcher, zo dat een waker op een andere
+/// core hem eruit haalt: de vlag in [`ASLEEP`], dan `ready` nog één keer,
+/// dan pas `nap` (de HVC). Geeft wat `nap` gaf, of 0 als er al werk lag.
+///
+/// Een app met één core heeft geen andere core die hem wekt: daar is dit
+/// alleen `nap`.
+pub(crate) fn nap_in_yield(k: usize, ready: &dyn Fn() -> bool, nap: impl FnOnce() -> u64) -> u64 {
+    match ASLEEP.get(k).filter(|_| cores() > 1) {
+        Some(asleep) => nap_flagged(asleep, ready, nap),
+        None => nap(),
+    }
+}
+
+/// Het werk van [`nap_in_yield`] op één vlag.
+///
+/// De volgorde is die van `executor::Remote`: de vlag zetten, een volle
+/// barrière, het werk toetsen; de waker zet het werk en leest dan de vlag.
+/// Een van de twee ziet de ander altijd. Kwam de kick vóór de HVC, dan
+/// staat de wek-latch van de switcher en keert de yield meteen terug.
+fn nap_flagged(asleep: &AtomicBool, ready: &dyn Fn() -> bool, nap: impl FnOnce() -> u64) -> u64 {
+    asleep.store(true, SeqCst);
+    fence(SeqCst);
+    let slept = if ready() { 0 } else { nap() };
+    asleep.store(false, Relaxed);
+    slept
+}
 
 /// Waarom [`spawn_on`] niet lukte.
 #[derive(Debug, PartialEq, Eq)]
@@ -242,6 +331,11 @@ pub(crate) fn init(app: &App) {
     AFF[0].store(arch::core_id(), Release);
     CTRL_PA.store(app.ctrl().addr(0).0, Release);
     GRANTED.store(app.cores() as u64, Release);
+    // Alleen een SMP-app heeft een andere core die een taak hier wekt; met
+    // één core blijft de waker de kale SEV.
+    if app.cores() > 1 {
+        crate::rt::EXEC.get().set_remote(&REMOTES[0]);
+    }
 }
 
 /// Vraagt de extra cores één voor één aan de kern en wacht tot elk zijn
@@ -257,6 +351,11 @@ pub(crate) async fn bring_up(app: &'static App) {
             ctrl.cores()
         );
     }
+    // De logringen eerst, voor alle cores: de taak die een core zijn
+    // producer geeft, staat zo vooraan in zijn brievenbus.
+    for k in 1..want {
+        open_log(exec, app, k);
+    }
     for k in 1..want {
         let t0 = clock::now_ns();
         match request(exec, ctrl, app.slot(), k).await {
@@ -271,6 +370,23 @@ pub(crate) async fn bring_up(app: &'static App) {
         }
     }
     BRUNG_UP.store(true, Release);
+}
+
+/// De logring van core `k` ([`crate::corelog`]): de taak op core 0 die hem
+/// leegt, en de producer als eerste taak naar core `k`. Lukt het niet, dan
+/// komt de core toch op; zijn regels worden dan geteld als verloren.
+fn open_log(exec: &'static Exec, app: &'static App, k: usize) {
+    let Some((tx, drain)) = crate::corelog::open(k) else {
+        crate::log!("applib: core {k}: no heap for its log ring HOPOS_APP_LOG_RING");
+        return;
+    };
+    let placed = exec
+        .spawn(drain.run(app))
+        .map_err(SmpError::Spawn)
+        .and_then(|()| spawn_on(k, async move { crate::corelog::install(tx) }));
+    if let Err(e) = placed {
+        crate::log!("applib: core {k}: log ring not placed: {e} HOPOS_APP_LOG_RING");
+    }
 }
 
 /// Is [`bring_up`] klaar?
@@ -366,6 +482,9 @@ extern "C" fn secondary_main(k: u64) -> ! {
     clock::start_event_stream();
     let exec: &'static Exec = exec.get();
     exec.set_clock(clock::now_ns);
+    if let Some(r) = REMOTES.get(k) {
+        exec.set_remote(r);
+    }
     let ctrl = Ctrl::at(Pa(CTRL_PA.load(Acquire)));
     // Pas nu op: vanaf hier mag een wek van een andere core ons raken.
     if let Some(a) = AFF.get(k) {
@@ -452,7 +571,8 @@ impl<I: crate::sleep::Idle> CoreSleeper<I> {
         let word = crate::sleep::SECONDARY_IDLE.get(self.core);
         let base = self.idle_ticks;
         let slept = if yields {
-            self.idle.hvc_yield(deadline)
+            let idle = &mut self.idle;
+            nap_in_yield(self.core, ready, || idle.hvc_yield(deadline))
         } else {
             // Tot werk, een vlag of de eigen deadline (sleep::wfe_until): een
             // wek zonder werk is geen ronde. Een stop, een buur of een taak
@@ -493,8 +613,8 @@ impl<I: crate::sleep::Idle> Sleeper for CoreSleeper<I> {
 }
 
 /// De paniek van een secundaire: tellen en de core teruggeven. De reden
-/// gaat niet over de outbox (die is van de primaire); de kern ziet de
-/// context dood, en de app op core 0 ziet [`SECONDARY_PANICS`].
+/// ging zijn logring al in (de paniekhaak, `HOPOS_APP_PANIC_CORE`); de kern
+/// ziet de context dood, en de app op core 0 ziet [`SECONDARY_PANICS`].
 #[cfg_attr(
     not(all(target_os = "none", target_arch = "aarch64")),
     allow(dead_code, reason = "alleen de paniekhaak van het target roept hem")
@@ -822,6 +942,74 @@ mod tests {
         assert!(mid.get() >= 10 * 5_000 + 1_000_000, "{}", mid.get());
         assert_eq!(first.idle_ticks(), 50_000_000);
         assert!(page.word(CTRL_IDLE) >= 51_000_000);
+    }
+
+    // De vlag van een slaper: een waker ziet hem alleen staan tijdens de
+    // yield, haalt hem weg en is dan de ene die kickt; ligt er al werk, dan
+    // is er geen yield.
+    #[test]
+    fn a_waker_kicks_a_core_only_while_it_naps_and_only_once() {
+        let flag = AtomicBool::new(false);
+        assert!(!woke(&flag));
+        let slept = nap_flagged(&flag, &|| false, || {
+            assert!(woke(&flag));
+            assert!(!woke(&flag));
+            42
+        });
+        assert_eq!(slept, 42);
+        assert!(!woke(&flag));
+        let slept = nap_flagged(&flag, &|| true, || panic!("work was ready"));
+        assert_eq!(slept, 0);
+        assert!(!flag.load(SeqCst));
+        // Een app met één core (de host: `cores()` is 1) zet geen vlag.
+        assert_eq!(nap_in_yield(2, &|| false, || 7), 7);
+        // De wek van elke executor draagt zijn eigen core.
+        for (k, r) in REMOTES.iter().enumerate() {
+            assert_eq!(r.core, k);
+        }
+    }
+
+    // Twee threads als twee cores, de volgorde van de waker en de slaper
+    // tegen elkaar: de waker zet het werk en leest dan de vlag, de slaper
+    // zet de vlag en toetst dan het werk. Een gemiste wek is hier een yield
+    // die niemand beëindigt (de "switcher" hervat alleen op de kick).
+    #[test]
+    fn a_wake_from_another_core_is_never_lost() {
+        use std::time::{Duration as D, Instant};
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        static WORK: AtomicU64 = AtomicU64::new(0);
+        static LATCH: AtomicBool = AtomicBool::new(false);
+        static DONE: AtomicU64 = AtomicU64::new(0);
+        const N: u64 = 20_000;
+        let sleeper = std::thread::spawn(|| {
+            while DONE.load(SeqCst) < N {
+                nap_flagged(&FLAG, &|| WORK.load(Relaxed) != 0, || {
+                    let t0 = Instant::now();
+                    while !LATCH.swap(false, SeqCst) {
+                        assert!(t0.elapsed() < D::from_secs(20), "a lost wake");
+                        std::hint::spin_loop();
+                    }
+                    0
+                });
+                if WORK.swap(0, SeqCst) != 0 {
+                    DONE.fetch_add(1, SeqCst);
+                }
+            }
+        });
+        let mut kicks = 0u64;
+        for i in 0..N {
+            WORK.fetch_or(1, SeqCst);
+            if woke(&FLAG) {
+                kicks += 1;
+                LATCH.store(true, SeqCst);
+            }
+            while DONE.load(SeqCst) <= i {
+                assert!(!sleeper.is_finished(), "the sleeper died");
+                std::hint::spin_loop();
+            }
+        }
+        sleeper.join().unwrap();
+        assert!(kicks <= N);
     }
 
     #[test]

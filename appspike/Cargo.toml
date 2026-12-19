@@ -18,6 +18,8 @@ applib = { path = "../applib" }
 # `FAULT=1`: één woord buiten de stage-1 lezen (src/main.rs).
 dev = { path = "../dev" }
 netdev = { path = "../netdev" }
+# De bellen van de wektoets van SMP (src/main.rs).
+sync = { path = "../sync" }
 
 [lints]
 workspace = true

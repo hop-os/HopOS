@@ -83,20 +83,24 @@ impl<T> Oneshot<T> {
 
     /// Legt `v` op de plaats en wekt de wachter. Een waarde die er nog lag,
     /// gaat weg: het nieuwste antwoord wint.
+    ///
+    /// De oude waarde gaat pas weg na de vrijgave: een `Drop` kan lang duren
+    /// (een groot antwoord teruggeven aan de heap), en een `try_take` op een
+    /// andere core draait zolang de plaats BUSY is.
     pub fn put(&self, v: T) {
         let was = self.lock();
         // SAFETY: de plaats is BUSY en van ons; was hij FULL, dan is de oude
-        // waarde er (invariant) en gaat ze één keer weg.
-        unsafe {
+        // waarde er (invariant) en nemen we hem er één keer uit.
+        let old = unsafe {
             let val = &mut *self.val.get();
-            if was == FULL {
-                val.assume_init_drop();
-            }
+            let old = (was == FULL).then(|| val.assume_init_read());
             val.write(v);
-        }
+            old
+        };
         // INVARIANT: `val` is geschreven vóór FULL zichtbaar wordt.
         self.state.store(FULL, Release);
         self.waker.wake();
+        drop(old);
     }
 
     /// Neemt de waarde als die er ligt, zonder te wachten.

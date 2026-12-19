@@ -25,7 +25,10 @@
 #               HOPOS_APP_LOG_DROPPED; HOPOS_APPSPIKE_SMPLOG ok), de wek
 #               van een taak op een slapende core, elke kant op
 #               (HOPOS_APPSPIKE_SMPWAKE ok: de mediaan onder 2,5 ms; QEMU
-#               virt is in yield-modus) en DONE pass=12 fail=0; daarna
+#               virt is in yield-modus), berichten van core 1 door een
+#               volle brievenbus naar core 0 zonder verlies, de zender
+#               wachtend op plaats (HOPOS_APPSPIKE_SMPSEND ok) en DONE
+#               pass=13 fail=0; daarna
 #               paniekt een taak op core 1 met opzet en stopt de app
 #               zonder nog een ronde: de reden staat er toch
 #               (HOPOS_APP_PANIC_CORE, door de laatste beurt van de
@@ -63,7 +66,7 @@ echo "== booten op QEMU virt met Hop, 4 cores (tot ${TIMEOUT}s; leader :$LEADERP
 hop_virt SMP=4
 
 BOOT_MARKS="HOPOS_BOOT|HOPOS_NET_UP|HOPOS_SYSTEM_UP|HOPOS_HOP_START slot=1 core=0|slot 1: .*HOP_LEADER|slot 1: .*HOP_UP"
-PLACE_MARKS="slot 1: .*HOP_JOB_PLACED slot=2|HOPOS_SLOT_START slot=2 core=1 |slot 2: 2 cores from core 1, contexts chained HOPOS_CAGE_SMP|slot 2: SMP core 2 dispatched HOPOS_SMP_DISPATCH_OK|HOPOS_SMP_CORE|slot 2: applib: core 1 of 2 up .*HOPOS_APP_SMP_UP|slot 2: HOPOS_APPSPIKE_SMP ok cores=2|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 1/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 16/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_FLOOD 64/200|slot 2: applib: core 1 dropped 136 log line\\(s\\), its ring was full HOPOS_APP_LOG_DROPPED|slot 2: HOPOS_APPSPIKE_SMPLOG ok|slot 2: HOPOS_APPSPIKE_SMPWAKE ok|slot 2: HOPOS_APPSPIKE_DONE pass=12 fail=0|slot 2: panic on core 1: |slot 2: .*attempt to divide by zero HOPOS_APP_PANIC_CORE"
+PLACE_MARKS="slot 1: .*HOP_JOB_PLACED slot=2|HOPOS_SLOT_START slot=2 core=1 |slot 2: 2 cores from core 1, contexts chained HOPOS_CAGE_SMP|slot 2: SMP core 2 dispatched HOPOS_SMP_DISPATCH_OK|HOPOS_SMP_CORE|slot 2: applib: core 1 of 2 up .*HOPOS_APP_SMP_UP|slot 2: HOPOS_APPSPIKE_SMP ok cores=2|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 1/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 16/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_FLOOD 64/200|slot 2: applib: core 1 dropped 136 log line\\(s\\), its ring was full HOPOS_APP_LOG_DROPPED|slot 2: HOPOS_APPSPIKE_SMPLOG ok|slot 2: HOPOS_APPSPIKE_SMPWAKE ok|slot 2: HOPOS_APPSPIKE_SMPSEND ok|slot 2: HOPOS_APPSPIKE_DONE pass=13 fail=0|slot 2: panic on core 1: |slot 2: .*attempt to divide by zero HOPOS_APP_PANIC_CORE"
 AGAIN="HOPOS_APPSPIKE_SMP ok cores=2"
 RED="HOPOS_PANIC|HOPOS_FATAL|HOPOS_EXCEPTION|HOPOS_HOP_FAULT|HOPOS_HOP_EXIT|HOPOS_HOP_FAIL|HOPOS_APP_PANIC\$|HOPOS_APPSPIKE_SMP_PANIC FAIL|HOPOS_SMP_REJECT|HOPOS_SMP_DISPATCH_FAIL|HOPOS_APP_SMP_FAIL|HOPOS_APPSPIKE_[A-Z_]* FAIL|HOPOS_CAGE_FAIL"
 
@@ -98,5 +101,6 @@ took
 echo "   marker: $(tr -d '\r' <"$LOG" | grep -m1 -o 'HOPOS_APPSPIKE_SMP ok.*')"
 echo "   marker: $(tr -d '\r' <"$LOG" | grep -m1 -o 'HOPOS_APPSPIKE_SMPLOG ok.*')"
 echo "   marker: $(tr -d '\r' <"$LOG" | grep -m1 -o 'HOPOS_APPSPIKE_SMPWAKE ok.*')"
+echo "   marker: $(tr -d '\r' <"$LOG" | grep -m1 -o 'HOPOS_APPSPIKE_SMPSEND ok.*')"
 verdict qemu-smp 150
 echo "qemu-smp groen"

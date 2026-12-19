@@ -30,6 +30,9 @@
 //!   (`HOPOS_APPSPIKE_SMP`). Daarna logt core 1 zelf, ook meer dan zijn
 //!   ring houdt (`HOPOS_APPSPIKE_SMPLOG`), en wekken de twee cores elkaars
 //!   taak uit de slaap, met de tijd die dat kost (`HOPOS_APPSPIKE_SMPWAKE`).
+//!   Dan stuurt core 1 berichten door een volle brievenbus naar core 0, en
+//!   wacht hij op plaats in plaats van ze te laten vallen
+//!   (`HOPOS_APPSPIKE_SMPSEND`).
 //!   Als laatste paniekt een taak op core 1 en stopt de app meteen: de
 //!   reden moet er nog staan (`HOPOS_APP_PANIC_CORE`).
 //! - `SHARE`: de app is lid van een sharegroup met een buur op dezelfde
@@ -82,7 +85,8 @@ use core::sync::atomic::{
 };
 use core::time::Duration;
 use netdev::Device;
-use sync::{Either, Signal, select};
+use sync::mpsc::Mailbox;
+use sync::{Either, Full, Signal, select};
 
 applib::main!(spike);
 
@@ -312,6 +316,7 @@ async fn smp_role(app: &'static App, s: &mut Score) {
     );
     smp_log(s).await;
     smp_wake(app, s).await;
+    smp_send(s).await;
 }
 
 /// Regels die core 1 schrijft terwijl core 0 zijn ring leegt.
@@ -480,6 +485,67 @@ async fn smp_wake(app: &'static App, s: &mut Score) {
             u.1,
             u.2,
             smp::WAKER_KICKS.load(Relaxed) - kicks
+        ),
+    );
+}
+
+/// Berichten van core 1 naar core 0 in de brievenbus-toets.
+const SENDS: u64 = 4_000;
+/// Na zoveel berichten slaapt core 0 even ([`SEND_NAP`]): de bus loopt vol,
+/// de zender op core 1 wacht en zijn core gaat slapen.
+const SEND_EVERY: u64 = 250;
+/// De slaap van core 0 in de brievenbus-toets.
+const SEND_NAP: Duration = Duration::from_millis(2);
+/// De brievenbus van de toets: vier plaatsen, dus core 1 wacht vaak.
+static SEND_BOX: Mailbox<u64, 4> = Mailbox::new();
+/// Hoe vaak de zender op core 1 de bus vol vond en wachtte.
+static SEND_WAITED: AtomicU64 = AtomicU64::new(0);
+
+/// De brievenbus-toets van SMP: core 1 stuurt [`SENDS`] berichten naar core
+/// 0 door een bus van vier plaatsen. Vindt hij hem vol, dan wacht hij met
+/// `Mailbox::send` (de waker van zijn taak, en een kick als zijn core
+/// sliep) tot core 0 plaats maakt. Groen als alles aankomt, in volgorde, en
+/// de zender echt wachtte; de duur zegt of de wek over de core kwam (zonder
+/// kick kost elke wacht van een slapende core tot de vangrail, 10 ms).
+async fn smp_send(s: &mut Score) {
+    let kicks = smp::WAKER_KICKS.load(Relaxed);
+    let sent = smp::spawn_on(1, || async {
+        let mut waited = 0;
+        for i in 0..SENDS {
+            if let Err(Full(v)) = SEND_BOX.try_send(i) {
+                waited += 1;
+                SEND_BOX.send(v).await;
+            }
+        }
+        SEND_WAITED.store(waited, Release);
+    });
+    let t0 = clock::now_ns();
+    let (mut got, mut in_order, mut late) = (0u64, true, false);
+    while sent.is_ok() && got < SENDS {
+        match select(SEND_BOX.recv(), EXEC.after(WAKE_LIMIT)).await {
+            Either::Left(v) => {
+                in_order &= v == got;
+                got += 1;
+                if got % SEND_EVERY == 0 {
+                    EXEC.after(SEND_NAP).await;
+                }
+            }
+            Either::Right(()) => {
+                late = true;
+                break;
+            }
+        }
+    }
+    let ms = clock::now_ns().saturating_sub(t0) / 1_000_000;
+    let ok = smp_until(|| SEND_WAITED.load(Acquire) > 0).await;
+    let waited = SEND_WAITED.load(Acquire);
+    s.check(
+        "SMPSEND",
+        sent.is_ok() && ok && !late && in_order && got == SENDS && SEND_BOX.send_overflows() == 0,
+        format_args!(
+            "sent={SENDS} got={got} in_order={in_order} sender_waited={waited} late={late} ms={ms} waker_kicks={} overflows={}",
+            smp::WAKER_KICKS.load(Relaxed) - kicks,
+            SEND_BOX.send_overflows()
         ),
     );
 }

@@ -445,7 +445,22 @@ impl<const TASKS: usize, const TIMERS: usize> Executor<TASKS, TIMERS> {
     /// kon plaatsen, [`SpawnError::TooMany`] boven [`TASK_CEILING`] taken,
     /// [`SpawnError::Full`] als de rij vol is (`TASKS` spawns in één ronde).
     pub fn spawn(&self, f: impl Future<Output = ()> + 'static) -> Result<(), SpawnError> {
-        let name = core::any::type_name_of_val(&f);
+        self.spawn_named(core::any::type_name_of_val(&f), f)
+    }
+
+    /// Als [`Self::spawn`], met `name` als de naam van de taak
+    /// ([`LongestPoll::task`]) in plaats van het type van `f`: voor een
+    /// future die een ander bouwt (applib `smp::spawn_on` maakt de taak pas
+    /// op zijn doelcore, en de naam is dan die van de bouwer).
+    ///
+    /// # Errors
+    ///
+    /// Zoals [`Self::spawn`].
+    pub fn spawn_named(
+        &self,
+        name: &'static str,
+        f: impl Future<Output = ()> + 'static,
+    ) -> Result<(), SpawnError> {
         let task: Task = try_box(f).ok_or(SpawnError::OutOfMemory)?;
         let n = self
             .claimed

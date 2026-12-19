@@ -233,7 +233,7 @@ async fn smp_counter() {
         }
     }
     let n = SMP_TICKS.load(Relaxed);
-    let _ = smp::spawn_on(0, async move {
+    let _ = smp::spawn_on(0, move || async move {
         SMP_REPLIED.store(n.max(1), Release);
     });
 }
@@ -259,7 +259,7 @@ async fn smp_role(app: &'static App, s: &mut Score) {
         );
         return;
     }
-    if let Err(e) = smp::spawn_on(1, smp_counter()) {
+    if let Err(e) = smp::spawn_on(1, smp_counter) {
         s.check("SMP", false, format_args!("cores={cores} spawn_on(1): {e}"));
         return;
     }
@@ -342,7 +342,7 @@ async fn smp_log(s: &mut Score) {
     let written = || log::WRITTEN.load(Relaxed);
     let lost = || corelog::LOST[1].load(Relaxed);
     let (w0, l0) = (written(), lost());
-    let said = smp::spawn_on(1, async {
+    let said = smp::spawn_on(1, || async {
         for i in 1..=CORE_LINES {
             log!(
                 "HOPOS_APPSPIKE_SMP_CORE_LINE {i}/{CORE_LINES} from core {}",
@@ -352,7 +352,7 @@ async fn smp_log(s: &mut Score) {
     });
     let arrived = said.is_ok() && smp_until(|| written() - w0 >= CORE_LINES).await;
     let (w1, l1) = (written(), lost());
-    let flood = smp::spawn_on(1, async {
+    let flood = smp::spawn_on(1, || async {
         for i in 1..=FLOOD {
             log!("HOPOS_APPSPIKE_SMP_FLOOD {i}/{FLOOD}");
         }
@@ -391,7 +391,7 @@ async fn smp_log(s: &mut Score) {
 /// beurt geven, en dan toetst dit de exit niet.
 fn smp_last_words(app: &'static App) -> ! {
     let before = smp::SECONDARY_PANICS.load(Relaxed);
-    let asked = smp::spawn_on(1, async {
+    let asked = smp::spawn_on(1, || async {
         // Een deling door nul: een paniek van de taal zelf.
         let zero = core::hint::black_box(0u64);
         log!("HOPOS_APPSPIKE_SMP_PANIC FAIL: survived {}", 1 / zero);
@@ -448,7 +448,7 @@ fn spread(ns: &mut [u64]) -> (u64, u64, u64) {
 /// yield-modus (QEMU virt, Apple) slaapt een core in de switcher, en alleen
 /// de kick van de waker haalt hem daar vóór zijn wektijd uit.
 async fn smp_wake(app: &'static App, s: &mut Score) {
-    if let Err(e) = smp::spawn_on(1, smp_echo()) {
+    if let Err(e) = smp::spawn_on(1, smp_echo) {
         s.check("SMPWAKE", false, format_args!("spawn_on(1): {e}"));
         return;
     }

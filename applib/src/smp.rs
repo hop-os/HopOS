@@ -294,30 +294,74 @@ pub fn kick(k: usize) {
     }
 }
 
-/// Zet `fut` op de executor van core `core` van deze app en wekt die core.
+/// Zet een taak op de executor van core `core` van deze app en wekt die
+/// core. `make` bouwt de taak, en dat gebeurt op de doelcore, bij zijn
+/// eerste poll.
+///
+/// Wat de core oversteekt, is alleen `make`, en die moet `Send` zijn: de
+/// compiler weigert een `Rc`, een `RefCell`-lening of een andere waarde van
+/// deze core die erin meereist. De future die `make` teruggeeft, mag wél
+/// `!Send` zijn (een `Rc` die de taak zelf maakt): hij ontstaat op de
+/// doelcore en verlaat hem nooit. Tot 19-12 nam deze functie de future
+/// zelf, zonder `Send`, en kon een `Rc` ongezien van core wisselen.
+///
+/// ```compile_fail,E0277
+/// let mine = std::rc::Rc::new(0u32);
+/// let _ = applib::smp::spawn_on(1, move || async move {
+///     let _ = *mine;
+/// });
+/// ```
+///
+/// ```
+/// // Een `fn` zonder argumenten is zelf de bouwer; een `Rc` die de taak
+/// // op de doelcore maakt, is goed.
+/// async fn count() {
+///     let here = std::rc::Rc::new(0u32);
+///     let _ = *here;
+/// }
+/// let _ = applib::smp::spawn_on(1, count);
+/// let n = 7u64;
+/// let _ = applib::smp::spawn_on(1, move || async move {
+///     let _ = n;
+/// });
+/// ```
 ///
 /// Het werk van één taak blijft op zijn core (taken verhuizen nooit); een
-/// resultaat gaat terug als atomic of als een [`spawn_on`] naar de
-/// vraagsteller.
-pub fn spawn_on(core: usize, fut: impl Future<Output = ()> + 'static) -> Result<(), SmpError> {
-    spawn_in(&EXECS, cores(), current(), core, fut, kick)
+/// resultaat gaat terug als atomic, in een `sync::Oneshot` of
+/// `sync::mpsc::Mailbox`, of als een [`spawn_on`] naar de vraagsteller.
+/// De taak heet in `executor::LongestPoll` naar het type van `make`.
+pub fn spawn_on<F, Fut>(core: usize, make: F) -> Result<(), SmpError>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
+    spawn_in(&EXECS, cores(), current(), core, make, kick)
 }
 
 /// Het werk van [`spawn_on`] over een willekeurige executor-tabel, voor de
 /// host-tests: `from` is de vragende core, `kick` de wek.
-fn spawn_in<const N: usize>(
+fn spawn_in<const N: usize, F, Fut>(
     execs: &'static [Local<Exec>; N],
     cores: usize,
     from: usize,
     core: usize,
-    fut: impl Future<Output = ()> + 'static,
+    make: F,
     kick: impl Fn(usize),
-) -> Result<(), SmpError> {
+) -> Result<(), SmpError>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
     let exec = execs
         .get(core)
         .filter(|_| core < cores)
         .ok_or(SmpError::NoCore { core, cores })?;
-    exec.get().spawn(fut).map_err(SmpError::Spawn)?;
+    // Tot de eerste poll draagt de taak alleen `make` (`Send`); de future
+    // die hij bouwt, bestaat alleen op de doelcore.
+    let task = async move { make().await };
+    exec.get()
+        .spawn_named(core::any::type_name::<F>(), task)
+        .map_err(SmpError::Spawn)?;
     if core != from {
         REMOTE_SPAWNS.fetch_add(1, Relaxed);
         kick(core);
@@ -384,7 +428,7 @@ fn open_log(exec: &'static Exec, app: &'static App, k: usize) {
     let placed = exec
         .spawn(crate::corelog::run(app, k))
         .map_err(SmpError::Spawn)
-        .and_then(|()| spawn_on(k, async move { crate::corelog::install(tx) }));
+        .and_then(|()| spawn_on(k, move || async move { crate::corelog::install(tx) }));
     if let Err(e) = placed {
         crate::log!("applib: core {k}: log ring not placed: {e} HOPOS_APP_LOG_RING");
     }
@@ -751,12 +795,12 @@ mod tests {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         static ANSWERED: AtomicU64 = AtomicU64::new(0);
         let execs = two_execs();
-        let task = async move {
+        let task = move || async move {
             for _ in 0..1000 {
                 COUNT.fetch_add(1, Relaxed);
             }
             // Het antwoord terug naar core 0.
-            let reply = async {
+            let reply = || async {
                 ANSWERED.store(COUNT.load(Relaxed), Relaxed);
             };
             spawn_in(execs, 2, 1, 0, reply, kicked).unwrap();
@@ -772,17 +816,55 @@ mod tests {
         assert!(execs[0].get().step());
         assert_eq!(ANSWERED.load(Relaxed), 1000);
         // Op de eigen core: geen wek.
-        spawn_in(execs, 2, 0, 0, async {}, kicked).unwrap();
+        spawn_in(execs, 2, 0, 0, || async {}, kicked).unwrap();
         assert_eq!(kicks(), [1, 1]);
         // Een core die de app niet heeft.
         assert_eq!(
-            spawn_in(execs, 2, 0, 2, async {}, kicked),
+            spawn_in(execs, 2, 0, 2, || async {}, kicked),
             Err(SmpError::NoCore { core: 2, cores: 2 })
         );
         assert_eq!(
-            spawn_in(execs, 1, 0, 1, async {}, kicked),
+            spawn_in(execs, 1, 0, 1, || async {}, kicked),
             Err(SmpError::NoCore { core: 1, cores: 1 })
         );
+    }
+
+    // Alleen de bouwer steekt over: de taak die hij bouwt (hier met een `Rc`,
+    // dus `!Send`) ontstaat pas bij de eerste ronde van de doelcore.
+    #[test]
+    fn the_task_is_built_on_its_core() {
+        use std::rc::Rc;
+        static BUILT: AtomicUsize = AtomicUsize::new(0);
+        static SUM: AtomicUsize = AtomicUsize::new(0);
+        async fn local_work() {
+            let here = Rc::new(core::cell::Cell::new(0usize));
+            let other = Rc::clone(&here);
+            sync::yield_now().await;
+            other.set(other.get() + 41);
+            SUM.fetch_add(here.get() + Rc::strong_count(&here) - 1, Relaxed);
+        }
+        let execs = two_execs();
+        let n = 3usize;
+        spawn_in(
+            execs,
+            2,
+            0,
+            1,
+            move || {
+                BUILT.fetch_add(n, Relaxed);
+                local_work()
+            },
+            |_| {},
+        )
+        .unwrap();
+        // Gespawnd, nog niet gebouwd.
+        assert_eq!(BUILT.load(Relaxed), 0);
+        while execs[1].get().step() {}
+        assert_eq!(BUILT.load(Relaxed), 3);
+        assert_eq!(SUM.load(Relaxed), 42);
+        spawn_in(execs, 2, 0, 1, local_work, |_| {}).unwrap();
+        while execs[1].get().step() {}
+        assert_eq!(SUM.load(Relaxed), 84);
     }
 
     // Een taak op core 1 die op zijn eigen timer wacht, en core 0 die intussen
@@ -797,7 +879,7 @@ mod tests {
                 2,
                 0,
                 1,
-                async {
+                || async {
                     RUNS.fetch_add(1, Relaxed);
                     sync::yield_now().await;
                     RUNS.fetch_add(1, Relaxed);

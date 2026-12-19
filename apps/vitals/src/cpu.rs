@@ -117,13 +117,17 @@ async fn cores_up(n: usize) -> usize {
     smp::online().min(n)
 }
 
-/// Zet `fut` op core `k`: core 0 is de eigen executor, de rest via
-/// `spawn_on`.
-fn spawn_core(k: usize, fut: impl Future<Output = ()> + 'static) -> Result<(), smp::SmpError> {
+/// Zet de taak die `make` bouwt op core `k`: core 0 is de eigen executor,
+/// de rest via `spawn_on` (die bouwt hem op core `k`).
+fn spawn_core<F, Fut>(k: usize, make: F) -> Result<(), smp::SmpError>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + 'static,
+{
     if k == 0 {
-        EXEC.spawn(fut).map_err(smp::SmpError::Spawn)
+        EXEC.spawn(make()).map_err(smp::SmpError::Spawn)
     } else {
-        smp::spawn_on(k, fut)
+        smp::spawn_on(k, make)
     }
 }
 
@@ -153,7 +157,7 @@ async fn heap_part(k: usize) {
     }
     let tag = u32::try_from(k).unwrap_or(0) << 24;
     v.extend((0..HEAP_WORDS).map(|i| tag | u32::try_from(i).unwrap_or(0)));
-    let check = async move {
+    let check = move || async move {
         let good = v
             .iter()
             .enumerate()
@@ -204,7 +208,7 @@ pub(crate) async fn smp(sh: &'static Shared, r: &mut Report) {
     // De heap: elke core een blok, gelezen op core 0.
     TALLY.reset();
     for k in 0..n {
-        if let Err(e) = spawn_core(k, heap_part(k)) {
+        if let Err(e) = spawn_core(k, move || heap_part(k)) {
             r.fail(format_args!("heap check on core {k}: {e}"));
             return;
         }
@@ -244,7 +248,7 @@ pub(crate) async fn smp(sh: &'static Shared, r: &mut Report) {
     let t2 = clock::now_ns();
     let share = SMP_WORK / n as u64;
     for k in 0..n {
-        if let Err(e) = spawn_core(k, work_part(share)) {
+        if let Err(e) = spawn_core(k, move || work_part(share)) {
             r.fail(format_args!("work on core {k}: {e}"));
             return;
         }
@@ -291,7 +295,7 @@ pub(crate) async fn burn(sh: &'static Shared, r: &mut Report, p: &Params) {
     let n = cores_up(sh.app.cores()).await.max(1);
     TALLY.reset();
     for k in 0..n {
-        if let Err(e) = spawn_core(k, burner()) {
+        if let Err(e) = spawn_core(k, burner) {
             TALLY.stop.store(true, Release);
             r.fail(format_args!("burner on core {k}: {e}"));
             return;

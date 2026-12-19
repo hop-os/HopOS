@@ -20,9 +20,16 @@
 //! waker van de executor haalt een core die in de switcher slaapt eruit
 //! ([`crate::smp`], "Het wekken").
 //!
+//! Bij de exit van de app zet de primaire nog één keer over wat er ligt
+//! ([`flush`]), zonder te wachten: hoogstens [`FLUSH`] regels per core. De
+//! reden van een paniek op een secundaire vlak voor de exit komt zo nog
+//! aan. Wat daarna nog in een ring ligt (een core die blijft schrijven),
+//! telt als gedropt, met dezelfde regel.
+//!
 //! Dit module bezit de producer-helften (per core in een `sync::Local` van die
-//! core) en de teller [`LOST`]. De ringen zelf komen uit de heap bij de
-//! opgang van de cores ([`open`]) en gaan nooit terug.
+//! core), de consument-helften (in een `sync::Local` van core 0) en de
+//! teller [`LOST`]. De ringen zelf komen uit de heap bij de opgang van de
+//! cores ([`open`]) en gaan nooit terug.
 
 use crate::app::App;
 use crate::log::LINE_MAX;
@@ -30,7 +37,10 @@ use crate::ring::Writer;
 use crate::smp::MAX_CORES;
 use alloc::vec::Vec;
 use core::fmt;
+use core::future::{Future, poll_fn};
+use core::pin::Pin;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::task::Poll;
 use sync::LocalCell;
 use sync::spsc::{Channel, Receiver, Sender};
 
@@ -41,6 +51,11 @@ pub const LINES: usize = 64;
 /// Hoeveel regels de primaire in één beurt overzet voor hij de andere
 /// taken van core 0 hun ronde geeft.
 pub const BURST: usize = 16;
+
+/// Hoeveel regels de primaire bij de exit per core nog overzet: de ring één
+/// keer leeg, en nog eens zoveel voor wat intussen bijkomt. Een grens in
+/// regels en niet in tijd: de exit wacht op niemand.
+pub const FLUSH: usize = 2 * LINES;
 
 /// De regels die core `k` kwijtraakte (ring vol, of nog geen ring), sinds
 /// de start. Alleen core `k` schrijft zijn woord.
@@ -120,15 +135,19 @@ impl Drain {
         if lost <= self.told {
             return;
         }
+        self.say(out, lost - self.told, "its ring was full");
+        self.told = lost;
+    }
+
+    /// De regel over `n` verloren regels, met de reden.
+    fn say(&self, out: &mut Option<&mut Writer>, n: u64, why: &str) {
         crate::log::emit_to(
             out.as_deref_mut(),
             format_args!(
-                "applib: core {} dropped {} log line(s), its ring was full HOPOS_APP_LOG_DROPPED",
-                self.core,
-                lost - self.told
+                "applib: core {} dropped {n} log line(s), {why} HOPOS_APP_LOG_DROPPED",
+                self.core
             ),
         );
-        self.told = lost;
     }
 
     /// Schrijft `line` naar `out`, met ervoor het gat dat eraan voorafging.
@@ -160,19 +179,71 @@ impl Drain {
         n
     }
 
-    /// De taak op core 0: wacht op een regel en zet over wat er ligt, in
-    /// beurten van [`BURST`].
-    pub(crate) async fn run(mut self, app: &'static App) {
-        loop {
-            let first = self.rx.recv().await;
-            app.with_outbox(|mut out| {
-                self.line(&mut out, &first);
-                self.pump(out, BURST - 1);
-            });
-            if !self.rx.is_empty() {
-                sync::yield_now().await;
-            }
+    /// De laatste beurt, bij de exit van de app: hoogstens `max` regels
+    /// naar `out`, en wat er dan nog ligt telt als gedropt, met de regel
+    /// erover. Wacht nooit. Geeft het aantal overgezette regels.
+    pub fn finish(&mut self, mut out: Option<&mut Writer>, max: usize) -> usize {
+        let n = self.pump(out.as_deref_mut(), max);
+        let left = self.rx.len() as u64;
+        if left > 0 {
+            crate::log::DROPPED.fetch_add(left, Relaxed);
+            self.say(&mut out, left, "left in its ring at exit");
         }
+        n
+    }
+}
+
+/// De consument van elke ring, in de `sync::Local` van core 0: de taak die
+/// de ring leegt ([`run`]) en de exit ([`flush`]) lenen hem elk kort, nooit
+/// over een `.await`. Index 0 blijft leeg.
+static DRAINS: [LocalCell<Option<Drain>>; MAX_CORES] = [const { LocalCell::cell(None) }; MAX_CORES];
+
+/// Leent de consument van core `core` aan `f`. `None` als er geen is, of
+/// als hij al geleend is (een paniek midden in een beurt).
+fn with_drain<R>(core: usize, f: impl FnOnce(&mut Drain) -> R) -> Option<R> {
+    let mut slot = DRAINS.get(core)?.try_borrow_mut().ok()?;
+    slot.as_mut().map(f)
+}
+
+/// Legt de consument van een ring op zijn plaats op core 0, voor [`run`]
+/// en [`flush`].
+pub(crate) fn adopt(drain: Drain) {
+    if let Some(cell) = DRAINS.get(drain.core)
+        && let Ok(mut slot) = cell.try_borrow_mut()
+    {
+        *slot = Some(drain);
+    }
+}
+
+/// De taak op core 0 voor de ring van core `core`: wacht op een regel en
+/// zet over wat er ligt, in beurten van [`BURST`].
+pub(crate) async fn run(app: &'static App, core: usize) {
+    loop {
+        // De wacht leent de consument alleen binnen één poll; de waker
+        // blijft in de ring staan.
+        let first = poll_fn(|cx| {
+            with_drain(core, |d| Pin::new(&mut d.rx.recv()).poll(cx)).unwrap_or(Poll::Pending)
+        })
+        .await;
+        let more = with_drain(core, |d| {
+            app.with_outbox(|mut out| {
+                d.line(&mut out, &first);
+                d.pump(out, BURST - 1);
+            });
+            !d.rx.is_empty()
+        });
+        if more == Some(true) {
+            sync::yield_now().await;
+        }
+    }
+}
+
+/// De laatste beurt van elke ring, bij de exit van de app op core 0
+/// ([`Drain::finish`] met [`FLUSH`]). Geen taak en geen wacht: ook goed
+/// vanuit de paniek van de primaire.
+pub(crate) fn flush(app: &App) {
+    for core in 1..MAX_CORES {
+        with_drain(core, |d| app.with_outbox(|out| d.finish(out, FLUSH)));
     }
 }
 
@@ -332,6 +403,51 @@ mod tests {
             got[LINES],
             "applib: core 6 dropped 3 log line(s), its ring was full HOPOS_APP_LOG_DROPPED"
         );
+    }
+
+    // De exit: wat er ligt gaat nog over, ook het gat; een core die blijft
+    // schrijven houdt de exit niet op, en wat blijft liggen is geteld.
+    #[test]
+    fn the_last_turn_empties_the_ring_within_its_budget() {
+        let (mut tx, mut drain) = open(5).unwrap();
+        let (b, mut w) = outbox();
+        say(
+            &mut tx,
+            format_args!("panic on core 5: boom HOPOS_APP_PANIC_CORE"),
+        );
+        assert_eq!(drain.finish(Some(&mut w), FLUSH), 1);
+        assert_eq!(lines(&b), ["panic on core 5: boom HOPOS_APP_PANIC_CORE"]);
+        // Een volle ring en een budget van tien: tien regels, en de rest in
+        // één regel.
+        for i in 0..LINES {
+            say(&mut tx, format_args!("g{i}"));
+        }
+        let dropped = crate::log::DROPPED.load(Relaxed);
+        assert_eq!(drain.finish(Some(&mut w), 10), 10);
+        let got = lines(&b);
+        assert_eq!(got.len(), 11);
+        assert_eq!(got[9], "g9");
+        assert_eq!(
+            got[10],
+            format!(
+                "applib: core 5 dropped {} log line(s), left in its ring at exit HOPOS_APP_LOG_DROPPED",
+                LINES - 10
+            )
+        );
+        assert!(crate::log::DROPPED.load(Relaxed) - dropped >= (LINES - 10) as u64);
+    }
+
+    // De tabel van core 0: de consument op zijn plaats, en `flush` zet over
+    // zonder taak. Een core zonder ring is geen fout.
+    #[test]
+    fn flush_reaches_an_adopted_ring_through_the_table() {
+        let (mut tx, drain) = open(4).unwrap();
+        adopt(drain);
+        say(&mut tx, format_args!("last words"));
+        let (b, mut w) = outbox();
+        assert_eq!(with_drain(4, |d| d.finish(Some(&mut w), FLUSH)), Some(1));
+        assert_eq!(lines(&b), ["last words"]);
+        assert_eq!(with_drain(3, |d| d.finish(None, FLUSH)), None);
     }
 
     #[test]

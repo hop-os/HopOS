@@ -251,8 +251,10 @@ impl App {
     }
 
     /// Meldt de exitcode en geeft de core aan de kern terug. Keert nooit
-    /// terug, en doet niets meer dan dat: geen taken, geen timers. Dus ook
-    /// veilig vanuit de paniek, waar de executor niet meer draait.
+    /// terug, en doet daarvoor alleen nog de laatste beurt van de logringen
+    /// van de andere cores (`corelog::flush`: begrensd, zonder wacht): geen
+    /// taken, geen timers. Dus ook veilig vanuit de paniek, waar de executor
+    /// niet meer draait.
     ///
     /// Geen net-afscheid: dat doet [`App::shutdown`], en dit is de weg voor
     /// wie niet mag wachten (de paniek, een kill van de kern). Een peer
@@ -260,6 +262,10 @@ impl App {
     /// kunnen, want een switch kan een verbinding op elk moment stil
     /// doodmaken.
     pub fn exit(&self, code: u64) -> ! {
+        // De tabel van de ringen is van de primaire, net als dit `App`.
+        if crate::smp::on_primary() {
+            crate::corelog::flush(self);
+        }
         self.ctrl.mark_exited(code);
         arch::park_exit()
     }

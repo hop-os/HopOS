@@ -30,6 +30,8 @@
 //!   (`HOPOS_APPSPIKE_SMP`). Daarna logt core 1 zelf, ook meer dan zijn
 //!   ring houdt (`HOPOS_APPSPIKE_SMPLOG`), en wekken de twee cores elkaars
 //!   taak uit de slaap, met de tijd die dat kost (`HOPOS_APPSPIKE_SMPWAKE`).
+//!   Als laatste paniekt een taak op core 1 en stopt de app meteen: de
+//!   reden moet er nog staan (`HOPOS_APP_PANIC_CORE`).
 //! - `SHARE`: de app is lid van een sharegroup met een buur op dezelfde
 //!   app-core. Hij wacht tot de kern `CTRL_SHARED` zet (de buur is er) en
 //!   telt dan zijn beurten: elke idle-ronde is een yield naar de switcher,
@@ -157,6 +159,9 @@ async fn spike(app: &'static App) {
     log!("HOPOS_APPSPIKE_DONE pass={} fail={}", s.pass, s.fail);
     if app.env("HOLD") == Some("1") {
         applib::park().await;
+    }
+    if app.env("ROLE") == Some("SMP") && s.fail == 0 {
+        smp_last_words(app);
     }
     // Netjes: eerst het net-afscheid (elke FIN bevestigd), dan de exit.
     app.shutdown(u64::from(s.fail)).await;
@@ -376,6 +381,29 @@ async fn smp_log(s: &mut Score) {
             FLOOD - kept
         ),
     );
+}
+
+/// Het slot van de SMP-rol: een taak op core 1 paniekt, en core 0 stopt de
+/// app meteen daarna, zonder één ronde van zijn executor. De reden van de
+/// paniek ligt dan alleen nog in de logring van core 1; de exit zet hem
+/// over (`HOPOS_APP_PANIC_CORE` op de console, tools/qemu-test-smp.sh).
+/// Zonder net-afscheid: elke `.await` zou de taak die de ring leegt een
+/// beurt geven, en dan toetst dit de exit niet.
+fn smp_last_words(app: &'static App) -> ! {
+    let before = smp::SECONDARY_PANICS.load(Relaxed);
+    let asked = smp::spawn_on(1, async {
+        // Een deling door nul: een paniek van de taal zelf.
+        let zero = core::hint::black_box(0u64);
+        log!("HOPOS_APPSPIKE_SMP_PANIC FAIL: survived {}", 1 / zero);
+    });
+    let t0 = clock::now_ns();
+    while asked.is_ok()
+        && smp::SECONDARY_PANICS.load(Relaxed) == before
+        && clock::now_ns().saturating_sub(t0) < SMP_WAIT.as_nanos() as u64
+    {
+        core::hint::spin_loop();
+    }
+    app.exit(u64::from(smp::SECONDARY_PANICS.load(Relaxed) == before))
 }
 
 /// Hoe vaak de wektoets elke kant op wekt.

@@ -380,8 +380,9 @@ fn open_log(exec: &'static Exec, app: &'static App, k: usize) {
         crate::log!("applib: core {k}: no heap for its log ring HOPOS_APP_LOG_RING");
         return;
     };
+    crate::corelog::adopt(drain);
     let placed = exec
-        .spawn(drain.run(app))
+        .spawn(crate::corelog::run(app, k))
         .map_err(SmpError::Spawn)
         .and_then(|()| spawn_on(k, async move { crate::corelog::install(tx) }));
     if let Err(e) = placed {

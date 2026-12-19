@@ -25,12 +25,17 @@
 #               HOPOS_APP_LOG_DROPPED; HOPOS_APPSPIKE_SMPLOG ok), de wek
 #               van een taak op een slapende core, elke kant op
 #               (HOPOS_APPSPIKE_SMPWAKE ok: de mediaan onder 2,5 ms; QEMU
-#               virt is in yield-modus) en DONE pass=12 fail=0;
+#               virt is in yield-modus) en DONE pass=12 fail=0; daarna
+#               paniekt een taak op core 1 met opzet en stopt de app
+#               zonder nog een ronde: de reden staat er toch
+#               (HOPOS_APP_PANIC_CORE, door de laatste beurt van de
+#               logringen bij de exit);
 #   de stop     appspike stopt met code 0 en Hop herstart hem: de stop moet
 #               BEIDE cores stil zien (E9) en de herstart haalt dezelfde
 #               span weer op, dus een tweede HOPOS_APPSPIKE_SMP ok.
 #
-# Rood is meteen: een paniek, een fault, een quarantaine, een geweigerd of
+# Rood is meteen: een paniek (die van de primaire; die van core 1 is hier
+# de toets), een fault, een quarantaine, een geweigerd of
 # mislukt SMP-verzoek (HOPOS_SMP_REJECT, HOPOS_SMP_DISPATCH_FAIL,
 # HOPOS_APP_SMP_FAIL). Rood bewaart de console (en drukt hem af).
 #
@@ -58,9 +63,9 @@ echo "== booten op QEMU virt met Hop, 4 cores (tot ${TIMEOUT}s; leader :$LEADERP
 hop_virt SMP=4
 
 BOOT_MARKS="HOPOS_BOOT|HOPOS_NET_UP|HOPOS_SYSTEM_UP|HOPOS_HOP_START slot=1 core=0|slot 1: .*HOP_LEADER|slot 1: .*HOP_UP"
-PLACE_MARKS="slot 1: .*HOP_JOB_PLACED slot=2|HOPOS_SLOT_START slot=2 core=1 |slot 2: 2 cores from core 1, contexts chained HOPOS_CAGE_SMP|slot 2: SMP core 2 dispatched HOPOS_SMP_DISPATCH_OK|HOPOS_SMP_CORE|slot 2: applib: core 1 of 2 up .*HOPOS_APP_SMP_UP|slot 2: HOPOS_APPSPIKE_SMP ok cores=2|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 1/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 16/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_FLOOD 64/200|slot 2: applib: core 1 dropped 136 log line\\(s\\), its ring was full HOPOS_APP_LOG_DROPPED|slot 2: HOPOS_APPSPIKE_SMPLOG ok|slot 2: HOPOS_APPSPIKE_SMPWAKE ok|slot 2: HOPOS_APPSPIKE_DONE pass=12 fail=0"
+PLACE_MARKS="slot 1: .*HOP_JOB_PLACED slot=2|HOPOS_SLOT_START slot=2 core=1 |slot 2: 2 cores from core 1, contexts chained HOPOS_CAGE_SMP|slot 2: SMP core 2 dispatched HOPOS_SMP_DISPATCH_OK|HOPOS_SMP_CORE|slot 2: applib: core 1 of 2 up .*HOPOS_APP_SMP_UP|slot 2: HOPOS_APPSPIKE_SMP ok cores=2|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 1/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_CORE_LINE 16/16 from core 1|slot 2: HOPOS_APPSPIKE_SMP_FLOOD 64/200|slot 2: applib: core 1 dropped 136 log line\\(s\\), its ring was full HOPOS_APP_LOG_DROPPED|slot 2: HOPOS_APPSPIKE_SMPLOG ok|slot 2: HOPOS_APPSPIKE_SMPWAKE ok|slot 2: HOPOS_APPSPIKE_DONE pass=12 fail=0|slot 2: panic on core 1: |slot 2: .*attempt to divide by zero HOPOS_APP_PANIC_CORE"
 AGAIN="HOPOS_APPSPIKE_SMP ok cores=2"
-RED="HOPOS_PANIC|HOPOS_FATAL|HOPOS_EXCEPTION|HOPOS_HOP_FAULT|HOPOS_HOP_EXIT|HOPOS_HOP_FAIL|HOPOS_APP_PANIC|HOPOS_SMP_REJECT|HOPOS_SMP_DISPATCH_FAIL|HOPOS_APP_SMP_FAIL|HOPOS_APPSPIKE_[A-Z_]* FAIL|HOPOS_CAGE_FAIL"
+RED="HOPOS_PANIC|HOPOS_FATAL|HOPOS_EXCEPTION|HOPOS_HOP_FAULT|HOPOS_HOP_EXIT|HOPOS_HOP_FAIL|HOPOS_APP_PANIC\$|HOPOS_APPSPIKE_SMP_PANIC FAIL|HOPOS_SMP_REJECT|HOPOS_SMP_DISPATCH_FAIL|HOPOS_APP_SMP_FAIL|HOPOS_APPSPIKE_[A-Z_]* FAIL|HOPOS_CAGE_FAIL"
 
 again() { all "$PLACE_MARKS" && [ "$(count "$AGAIN")" -ge 2 ]; }
 job_loop '{"name":"smp","driver":"hop","artifacts":[{"url":"http://10.0.2.2:'"$ARTPORT"'/appspike.elf"}],"memory_limit":33554432,"cpu_shares":2048,"env":{"ROLE":"SMP"}}' again

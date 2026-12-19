@@ -39,6 +39,21 @@
 //! geheugen-draw naar de control-page (`CtrlMemSys`), en `peak` en `failed`
 //! zeggen of het plafond ooit in de buurt kwam.
 //!
+//! Naast `used` telt de heap per core ([`Heap::core_used`]): de bytes in
+//! gebruik van blokken die op die core genomen zijn. Een app die werk over
+//! cores verdeelt, meet zo wat één verzoek of één jobstap op zijn eigen
+//! core nam, zonder het werk van de andere cores mee te tellen. De keuze
+//! bij een vrijgave: die gaat van de teller van de core die het blok NAM,
+//! niet van de core die het teruggeeft. Een blok dat op core A genomen en
+//! op core B vrijgegeven wordt (een bericht, een antwoord), laat zo beide
+//! tellers achter zoals ze waren; met de andere keuze liep A blijvend op en
+//! B blijvend af, en was geen van beide nog "bytes in gebruik". De prijs:
+//! de core staat in de kop van het blok (de bovenste byte van het
+//! maatwoord, [`OWNER_SHIFT`]; geen byte erbij), en een vrijgave door een
+//! andere core verlaagt de teller van de nemer terwijl die doorwerkt. Voor
+//! een grens per taak is dat de veilige kant: de meting valt dan lager uit,
+//! nooit hoger. De som van de tellers is `used`.
+//!
 //! Deze module bezit de heap-staat en de koppen en schakels in het gebied;
 //! de lijven van uitgegeven blokken zijn van wie ze kreeg.
 
@@ -70,6 +85,19 @@ pub const MAX_ALIGN: usize = 4096;
 
 /// De bezet-vlag in het maatwoord.
 const USED: usize = 1;
+
+/// Voor hoeveel cores de heap apart telt ([`Heap::core_used_of`]). Een core
+/// met een hogere index ([`CoreId::index`]) telt mee op index 0.
+pub const CORES: usize = 16;
+
+/// Waar in het maatwoord van een bezet blok de index staat van de core die
+/// het nam: de bovenste byte. Een vrij blok heeft daar nul.
+const OWNER_SHIFT: u32 = 56;
+
+/// De bits van de maat in het maatwoord: boven de korrel, onder de core.
+const SIZE_MASK: usize = !(GRAIN - 1) & ((1 << OWNER_SHIFT) - 1);
+
+const _: () = assert!(usize::BITS == 64 && CORES <= 1 << (usize::BITS - OWNER_SHIFT));
 
 /// Tot en met deze blokmaat heeft elke maat (een veelvoud van [`GRAIN`]) een
 /// eigen klasse, zodat het eerste blok in een lijst altijd past. Daarboven
@@ -234,7 +262,12 @@ impl State {
     // ---- Koppen en schakels ----
 
     fn size(&self, b: usize) -> usize {
-        self.rd(b) & !(GRAIN - 1)
+        self.rd(b) & SIZE_MASK
+    }
+
+    /// De core die bezet blok `b` nam (zijn index).
+    fn owner(&self, b: usize) -> usize {
+        self.rd(b) >> OWNER_SHIFT
     }
 
     fn is_used(&self, b: usize) -> bool {
@@ -413,16 +446,17 @@ impl State {
         None
     }
 
-    /// Reserveert `size` bytes op `align`; het adres van het lijf.
-    fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
-        let r = self.try_alloc(size, align);
+    /// Reserveert `size` bytes op `align` voor core `core` (zijn index,
+    /// onder [`CORES`]); het adres van het lijf en de maat van het blok.
+    fn alloc(&mut self, size: usize, align: usize, core: usize) -> Option<(usize, usize)> {
+        let r = self.try_alloc(size, align, core);
         if r.is_none() {
             self.failed = self.failed.wrapping_add(1);
         }
         r
     }
 
-    fn try_alloc(&mut self, size: usize, align: usize) -> Option<usize> {
+    fn try_alloc(&mut self, size: usize, align: usize, core: usize) -> Option<(usize, usize)> {
         if self.start == 0 || !align.is_power_of_two() || align > MAX_ALIGN {
             return None;
         }
@@ -431,13 +465,14 @@ impl State {
             return None;
         }
         let (b, gap) = self.find(need, align.max(GRAIN))?;
-        self.take(b, gap, need)
+        self.take(b, gap, need, core)
     }
 
     /// Neemt vrij blok `b`: de voorkant `gap` blijft vrij, dan het bezette
     /// blok van `need` bytes, en een rest van minstens [`MIN_BLOCK`] gaat
-    /// terug de lijst in (een kleinere rest gaat mee als speling).
-    fn take(&mut self, b: usize, gap: usize, need: usize) -> Option<usize> {
+    /// terug de lijst in (een kleinere rest gaat mee als speling). De kop
+    /// van het bezette blok draagt `core`.
+    fn take(&mut self, b: usize, gap: usize, need: usize, core: usize) -> Option<(usize, usize)> {
         let s = self.size(b);
         let rest = s.checked_sub(gap)?.checked_sub(need)?;
         let taken = if rest >= MIN_BLOCK { need } else { need + rest };
@@ -454,7 +489,7 @@ impl State {
             blk = b + gap;
             self.set_prev_size(blk, gap);
         }
-        self.set_head(blk, taken, true);
+        self.wr(blk, taken | USED | core << OWNER_SHIFT);
         if rest >= MIN_BLOCK {
             let t = blk + taken;
             self.set_head(t, rest, false);
@@ -467,7 +502,7 @@ impl State {
         self.used += taken;
         self.peak = self.peak.max(self.used);
         self.allocs = self.allocs.wrapping_add(1);
-        Some(blk + HDR)
+        Some((blk + HDR, taken))
     }
 
     // ---- Terugnemen ----
@@ -487,13 +522,16 @@ impl State {
     }
 
     /// Geeft het blok met lijf `p` terug en voegt het samen met vrije buren.
-    fn free(&mut self, p: usize) {
+    /// Geeft de core die het nam en zijn maat; `None` als het geen bezet
+    /// blok was.
+    fn free(&mut self, p: usize) -> Option<(usize, usize)> {
         let b = p.wrapping_sub(HDR);
         if p < HDR || !self.plausible(b) {
             self.bad_frees = self.bad_frees.wrapping_add(1);
-            return;
+            return None;
         }
         let mut s = self.size(b);
+        let was = (self.owner(b), s);
         self.used = self.used.saturating_sub(s);
         self.frees = self.frees.wrapping_add(1);
         let mut blk = b;
@@ -514,6 +552,7 @@ impl State {
         self.set_head(blk, s, false);
         self.push(blk);
         self.fix_follower(blk);
+        Some(was)
     }
 
     // ---- De toets ----
@@ -708,11 +747,26 @@ impl<C: CoreId> HeapLock<C> {
 pub trait CoreId {
     /// Identiteit die tijdens de allocatie gelijk blijft.
     fn id() -> u64;
+
+    /// De index van de uitvoerende core voor de telling per core
+    /// ([`Heap::core_used`]): 0 voor wie op één core alloceert (de kern),
+    /// anders een vast getal per core onder [`CORES`]. Goedkoop: elke
+    /// allocatie vraagt hem.
+    fn index() -> usize {
+        0
+    }
 }
 
 /// Vrije lijsten per klasse over één gebied; kern en apps delen deze implementatie.
 pub struct Heap<C: CoreId> {
     st: HeapLock<C>,
+    /// Per core: de bytes in gebruik van blokken die die core nam.
+    ///
+    /// Geschreven onder het slot (één schrijver tegelijk, dus een lees en
+    /// een schrijf, geen exclusive), gelezen zonder: een lezer ziet een
+    /// stand van vlak voor of vlak na een operatie van een andere core, en
+    /// zijn eigen core precies.
+    by_core: [AtomicU64; CORES],
 }
 
 impl<C: CoreId> Heap<C> {
@@ -721,6 +775,20 @@ impl<C: CoreId> Heap<C> {
     pub const fn new() -> Self {
         Self {
             st: HeapLock::new(State::empty()),
+            by_core: [const { AtomicU64::new(0) }; CORES],
+        }
+    }
+
+    /// De index van deze core in `by_core`.
+    fn core() -> usize {
+        let i = C::index();
+        if i < CORES { i } else { 0 }
+    }
+
+    /// Past de teller van core `core` aan met `f`. Onder het slot.
+    fn count(&self, core: usize, f: impl FnOnce(u64) -> u64) {
+        if let Some(c) = self.by_core.get(core) {
+            c.store(f(c.load(Relaxed)), Relaxed);
         }
     }
 
@@ -735,13 +803,25 @@ impl<C: CoreId> Heap<C> {
     /// via wat de heap uitgeeft. Blokken uit een vorige `init` worden niet
     /// meer gebruikt.
     pub unsafe fn init(&self, start: usize, end: usize) {
-        self.st.with(|st| st.init(start, end));
+        self.st.with(|st| {
+            st.init(start, end);
+            for c in &self.by_core {
+                c.store(0, Relaxed);
+            }
+        });
     }
 
     /// Reserveert `size` bytes met uitlijning `align` (een macht van twee,
     /// hooguit [`MAX_ALIGN`]); het adres, of `None` als het niet past.
     pub fn reserve(&self, size: usize, align: usize) -> Option<usize> {
-        self.st.with(|st| st.alloc(size, align)).flatten()
+        let core = Self::core();
+        self.st
+            .with(|st| {
+                let (p, taken) = st.alloc(size, align, core)?;
+                self.count(core, |n| n.wrapping_add(taken as u64));
+                Some(p)
+            })
+            .flatten()
     }
 
     /// Geeft het blok op `p` terug. Iets dat geen bezet blok is, wordt
@@ -754,7 +834,29 @@ impl<C: CoreId> Heap<C> {
     /// vrijgave vangt de heap meestal, maar niet als het blok intussen
     /// opnieuw uitgegeven is.)
     pub unsafe fn release(&self, p: usize) {
-        self.st.with(|st| st.free(p));
+        self.st.with(|st| {
+            // Van de teller van de core die het blok nam (de moduledoc).
+            if let Some((core, size)) = st.free(p) {
+                self.count(core, |n| n.saturating_sub(size as u64));
+            }
+        });
+    }
+
+    /// De bytes in gebruik (koppen inbegrepen) van de blokken die DEZE core
+    /// nam, wie ze ook teruggeeft. Neemt het slot niet. Het verschil over
+    /// een stuk werk op deze core is wat dat werk nam min wat er van deze
+    /// core terugkwam; het werk van andere cores telt niet mee.
+    #[must_use]
+    pub fn core_used(&self) -> u64 {
+        self.core_used_of(Self::core())
+    }
+
+    /// Als [`Heap::core_used`], voor core `core` (zijn [`CoreId::index`]);
+    /// 0 voor een index vanaf [`CORES`]. De som over alle cores is
+    /// [`Heap::used`], zodra geen core midden in een operatie zit.
+    #[must_use]
+    pub fn core_used_of(&self, core: usize) -> u64 {
+        self.by_core.get(core).map_or(0, |c| c.load(Relaxed))
     }
 
     /// Bytes in gebruik, koppen inbegrepen: de geheugen-draw voor de

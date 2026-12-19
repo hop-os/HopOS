@@ -1110,15 +1110,30 @@ async fn store_round(c: &mut appnet::SystemClient) -> Result<u64, Why> {
 /// plafond ligt onder de stack, en de wandeling vindt geen gebroken
 /// invariant. De piek en de weigeringen gaan mee als meetlat.
 fn heap(app: &App, s: &mut Score) {
+    // De kosten van één paar, als getal op het log: een klein blok nemen en
+    // teruggeven, 2 000 keer, op deze core.
+    const PAIRS: u64 = 2_000;
+    let t0 = clock::now_ns();
+    for _ in 0..PAIRS {
+        let mut v: Vec<u8> = Vec::new();
+        let _ = core::hint::black_box(&mut v).try_reserve_exact(48);
+    }
+    let pair_ns = clock::now_ns().saturating_sub(t0) / PAIRS;
     let st = HEAP.stats();
     let walk = HEAP.check();
     let (used, cap) = (st.used, st.capacity);
+    // De telling per core: samen `used` (de andere cores zijn hier stil),
+    // en deze core leest zijn eigen getal.
+    let core0 = applib::heap::core_used() as u64;
+    let rest: u64 = (1..smp::MAX_CORES)
+        .map(|k| applib::heap::core_used_of(k) as u64)
+        .sum();
     match walk {
         Ok(w) => s.check(
             "HEAP",
-            used > 0 && used <= cap && cap < app.ram_size(),
+            used > 0 && used <= cap && cap < app.ram_size() && core0 + rest == used,
             format_args!(
-                "used={used} peak={} capacity={cap} allocs={} frees={} failed={} blocks={} free_blocks={}",
+                "used={used} peak={} capacity={cap} allocs={} frees={} failed={} blocks={} free_blocks={} pair_ns={pair_ns} core0={core0} other_cores={rest}",
                 st.peak, st.allocs, st.frees, st.failed, w.blocks, w.free_blocks
             ),
         ),

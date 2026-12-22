@@ -462,10 +462,9 @@ pub const SCHED_SCRATCH: u64 = 16;
 /// secundaire core met zijn primaire deelt, 03-09), en de kern leest er de
 /// vasthouder van een core uit (`hopos/src/kooi.rs` `holder`).
 pub const SCHED_CURRENT: u64 = 48;
-/// De laatst gedispatchte lijst-index. Alleen de RISC-V-switcher leest
-/// hem; de dispatch zet hem op beide architecturen op 0 bij een start. Een
-/// eigen veld en niet [`SCHED_CURSOR`], want dat ligt in de regels van de
-/// kern.
+/// De laatst gedispatchte lijst-index, alleen op RISC-V: de switcher
+/// schrijft en leest hem, en op ARM raakt niemand hem aan. Een eigen veld en
+/// niet [`SCHED_CURSOR`], want dat ligt in de regels van de kern.
 pub const SCHED_ROTOR: u64 = 56;
 /// De periode van de kill-tick in timebase-tikken (0 = geen tick). Geen
 /// preemptie: een tick hervat dezelfde bewoner en kijkt alleen of de kern

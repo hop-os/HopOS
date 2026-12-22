@@ -168,7 +168,9 @@ Polls die nog weg moeten: description.md §4.11. Verder:
   terwijl er geen maximum aantal slots meer is.
 - `Doors::staffed` (`sync/src/doors.rs`) dekt een half gespawnde werkerpool
   af. Onder R3 is een spawn die faalt `fatal`, en dan kan hij weg.
-- Dode resten uit de leesronde van 24-10: `CTX_SLEEPS` en `CTX_WAKES` (de
-  arm-switcher schrijft, niemand leest), `SCHED_ROTOR` op arm, de
-  `|| src == 0` in `forward` (`net/src/switch.rs`), `el1_timer_access` naast
-  `merge_event_stream`.
+- **Dode resten in de switch-code** (`cpu/src/el2/switch.rs`, leesrondes
+  van 24-10 en 22-12): `CTX_SLEEPS` en `CTX_WAKES` (de arm-switcher schrijft,
+  niemand leest), en de tak voor een node-core (`_s2none`), die alleen een
+  toets nog raakt. Ze wachten op een release die toch koud gestart wordt:
+  elke wijziging in deze code verandert zijn som, en dan weigert een
+  draaiende kern de warme flip (`HOPOS_FLIP_REFUSED switch code mismatch`).

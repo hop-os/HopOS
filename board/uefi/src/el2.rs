@@ -1,16 +1,16 @@
 //! De vorm van het EL2-regime waarin de kern zelf draait: nVHE (E2H = 0)
 //! of VHE (E2H = 1), gekozen door de feature `vhe` van dit crate.
 //!
-//! Dit bezit alleen getallen en twee losse instructies: de waarden van
-//! HCR_EL2, SCTLR_EL2, TCR_EL2, CPTR_EL2 en CNTHCTL_EL2 die de ingang
-//! (`crate::entry`, `crate::boot`) schrijft, en het herstel van de
-//! timertoegang van EL1 na `cpu::idle::ArmSleeper::new`. Eén uitzondering:
-//! HCR, SCTLR en CPTR schrijft de nVHE-tak van `crate::entry` als
-//! letterlijke waarden (byte voor byte de ingang van vóór VHE); alleen de
-//! VHE-tak laadt de constanten. De nVHE-constanten hieronder lezen dus
-//! alleen de toetsen, die ze gelijk houden aan die letterlijke waarden. Niet van hier: welke switcher-smaak de
-//! app-cores krijgen (`hopos/src/cage.rs` `FLAVOR`); die moet wel met deze
-//! vorm overeenkomen, en de binary toetst dat bij het bouwen.
+//! Dit bezit alleen getallen en één leesinstructie voor de console: de
+//! waarden van HCR_EL2, SCTLR_EL2, TCR_EL2, CPTR_EL2 en CNTHCTL_EL2 die de
+//! ingang (`crate::entry`, `crate::boot`) schrijft. Eén uitzondering: HCR,
+//! SCTLR en CPTR schrijft de nVHE-tak van `crate::entry` als letterlijke
+//! waarden (byte voor byte de ingang van vóór VHE); alleen de VHE-tak laadt
+//! de constanten. De nVHE-constanten hieronder lezen dus alleen de toetsen,
+//! die ze gelijk houden aan die letterlijke waarden. Niet van hier: welke
+//! switcher-smaak de app-cores krijgen (`hopos/src/cage.rs` `FLAVOR`); die
+//! moet wel met deze vorm overeenkomen, en de binary toetst dat bij het
+//! bouwen.
 //!
 //! Waarom de hele kern onder E2H = 1 als de switcher VHE is: de OS-core
 //! draait zijn bewoners vanuit de kern (`cpu::el2::oscore`), met de
@@ -35,16 +35,6 @@ pub(crate) use imp::*;
 /// staan: T0SZ = 16 (48 bits VA), IRGN0 en ORGN0 = WB-WA, SH0 = inner, TG0
 /// = 4 KB (0).
 const TCR_COMMON: u64 = (3 << 12) | (1 << 10) | (1 << 8) | 16;
-
-/// Zet de EL1-teller en -timer van de bewoners weer open na
-/// `cpu::idle::ArmSleeper::new`: onder E2H = 1 schrijft `msr cntkctl_el1`
-/// vanaf EL2 in werkelijkheid CNTHCTL_EL2 (de vondst van de Apple-agent,
-/// board/apple/src/lib.rs `sleeper`), met EL1PCTEN en EL1PTEN (10, 11) op
-/// nul, en dan trapt een `mrs cntpct_el0` van elke bewoner. Onder E2H = 0
-/// raakt die write alleen CNTKCTL_EL1 en is dit niets.
-pub(crate) fn el1_timer_access() {
-    arch::el1_timer_access();
-}
 
 #[cfg(not(feature = "vhe"))]
 mod imp {
@@ -165,29 +155,11 @@ mod arch {
             );
         }
     }
-
-    pub(super) fn el1_timer_access() {
-        // SAFETY: alleen de EL1-bits van CNTHCTL_EL2 van deze core erbij;
-        // de event-stream-bits die `ArmSleeper::new` net zette blijven
-        // staan. Geen geheugeneffect.
-        unsafe {
-            asm!(
-                "mrs {t}, cnthctl_el2",
-                "orr {t}, {t}, {bits}",
-                "msr cnthctl_el2, {t}",
-                "isb",
-                t = out(reg) _,
-                bits = in(reg) super::CNTHCTL_EL1_ACCESS,
-                options(nomem, nostack),
-            );
-        }
-    }
 }
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "none", feature = "vhe")))]
 mod arch {
-    //! nVHE, en de host: niets te herstellen en niets te melden.
-    pub(super) fn el1_timer_access() {}
+    //! nVHE, en de host: niets te melden.
     pub(super) fn report() {}
 }
 

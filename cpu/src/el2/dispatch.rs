@@ -29,7 +29,7 @@ use super::layout::{
     CTX_BOOT_ARG, CTX_BOOT_PC, CTX_CTRL_PA, CTX_KICK_PENDING, CTX_KICK_TARGET, CTX_LEN,
     CTX_NEXT_PA, CTX_RING_HEAD_PA, CTX_STATE, CTX_VTTBR, CTX_WAKE, Core, CtxState, PARK_CODE_OFF,
     PARK_COLD, PARK_MBOX_LEN, PARK_MBOX_OFF, PARK_PARKED, Plan, SCHED_CURRENT, SCHED_CURSOR,
-    SCHED_MBOX_CTX, SCHED_MBOX_PC, SCHED_ROTOR, SCHED_S2_PA, SWITCH_CODE_MAX,
+    SCHED_MBOX_CTX, SCHED_MBOX_PC, SCHED_S2_PA, SWITCH_CODE_MAX,
 };
 use super::{Error, roster, stage2, switch};
 use abi::checksum::Fnv64;
@@ -479,7 +479,6 @@ pub fn dispatch(plan: &Plan, core: Core, ctx: Pa, entry: Pa, arg: u64) -> Result
         });
     }
     dev::write64(mb.add(SCHED_CURSOR), 0);
-    dev::write64(mb.add(SCHED_ROTOR), 0);
     dev::write64(mb.add(SCHED_CURRENT), ctx.0);
     roster::reset(mb, Some(ctx))?;
     dev::push(mb, PARK_MBOX_LEN as usize);

@@ -922,7 +922,8 @@ fn is_ip_multicast(p: &[u8]) -> bool {
 }
 
 /// Bezorgt één frame op grond van de dst-MAC; meer switch is er niet.
-/// Onbekende bestemming of volle ring = drop (Go: `forward`).
+/// Onbekende bestemming of volle ring = drop (Go: `forward`). Alleen voor
+/// frames van een slot; die van poort 0 gaan door [`Switch::drain_host`].
 fn forward<R: Reader, W: Writer>(
     core: &mut Core<'_, R, W>,
     nat: &mut Nat,
@@ -930,7 +931,7 @@ fn forward<R: Reader, W: Writer>(
     p: &mut [u8],
     now: u64,
 ) {
-    if deliver(core, nat, src, p) || src == 0 {
+    if deliver(core, nat, src, p) {
         return;
     }
     // Naar de gateway. Volgorde: eerst 10.100.0.1 zelf ("mijn node"), dan

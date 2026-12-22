@@ -641,12 +641,7 @@ impl Board for Uefi {
     /// (PPI 26): `cntp_*_el0` vanaf EL2 met E2H = 1 is die van EL2, en de
     /// dispatch zet hem uit via `hyp_timer_off`.
     fn sleeper(&self) -> Self::Sleeper {
-        let s = cpu::idle::ArmSleeper::new(cpu::idle::Mode::Wfi);
-        // Onder E2H = 1 wiste de event-stream-write van `new` de
-        // EL1-timerbits van CNTHCTL_EL2: terug, anders trapt de teller in
-        // elke bewoner. Onder nVHE niets.
-        el2::el1_timer_access();
-        s
+        cpu::idle::ArmSleeper::new(cpu::idle::Mode::Wfi)
     }
 
     fn mem_total(&self) -> u64 {

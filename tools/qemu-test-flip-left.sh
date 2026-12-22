@@ -1,6 +1,6 @@
 #!/bin/sh
 # De kern-flip met slots die niet draaien (docs/flip.md, "Wat meegaat en wat
-# achterblijft"): een image dat nog laadt, en een app die net omviel. Geen
+# blijft"): een image dat nog laadt, en een app die net omviel. Geen
 # van beide houdt de flip tegen, en wat draait merkt er niets van.
 #
 # Drie jobs op kern A, dan POST /flip:

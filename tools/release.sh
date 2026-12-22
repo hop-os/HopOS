@@ -7,7 +7,6 @@
 #   sh tools/release.sh --dry-run 3.0.0   alleen bouwen en klaarzetten
 #   JOBS=8 sh tools/release.sh ...        zoveel boards tegelijk (standaard 4)
 #   HOP_DIR=pad sh tools/release.sh ...   de hop-repo (standaard ../hop/hop)
-#   GO_APPS=0 sh tools/release.sh ...     de Go-apps overslaan
 #
 # Per board twee smaken, met de smaak in de naam:
 #
@@ -52,10 +51,6 @@
 # <app>-<arch>.elf (jobs/README.md): arm64 allemaal, riscv64 appspike en
 # welcome. Die gaan ook naar de rollende release `apps`, waar de gedeelde
 # configs welcome vandaan halen.
-#
-# Optioneel de Go-apps (docs/go-apps.md): staat ~/tamago-go/bin/go er, dan
-# bouwt go/apps-release.sh ze met PUBLISH=0, en gaan ze als
-# <app>-<arch>-tamago.elf mee naar `apps`.
 #
 # Wat de gebruiker meegeeft: de versie, en HOP_DIR als de hop-repo niet naast
 # deze staat. Een eigen config per machine hoort niet in een publieke
@@ -255,21 +250,6 @@ for a in $RV_APPS; do
 	"$OBJCOPY" --strip-debug --discard-all "target/$RV/release/$a" "$OUT/$a-riscv64.elf"
 done
 
-GO_ELFS=""
-if [ "${GO_APPS:-1}" = 0 ]; then
-	skip "Go-apps: GO_APPS=0"
-elif [ ! -x "$HOME/tamago-go/bin/go" ]; then
-	skip "Go-apps: ~/tamago-go/bin/go ontbreekt (docs/go-apps.md)"
-else
-	step "Go-apps (go/apps-release.sh, PUBLISH=0)"
-	# Niet fataal: de Rust-release hangt niet aan de Go-apps.
-	if PUBLISH=0 OUT="$OUT" sh go/apps-release.sh; then
-		GO_ELFS=" $OUT/*-tamago.elf"
-	else
-		skip "Go-apps: go/apps-release.sh faalde (de reden staat erboven)"
-	fi
-fi
-
 (cd "$OUT" && shasum -a 256 * >SHA256SUMS)
 echo "" >&2
 echo "release $VERSION klaar in $((($(date +%s) - T0) / 60)) min: $OUT" >&2
@@ -353,5 +333,5 @@ Taggen en publiceren (als derekdhaas, GH_TOKEN; dit script voert niets uit):
   git tag -a v$VERSION -m "HopOS v$VERSION"
   git push origin v$VERSION
   gh release create v$VERSION $OUT/* --repo hop-os/HopOS --title "HopOS v$VERSION" --notes-file $NOTES
-  gh release upload apps $OUT/*-arm64.elf $OUT/*-riscv64.elf$GO_ELFS --repo hop-os/HopOS --clobber
+  gh release upload apps $OUT/*-arm64.elf $OUT/*-riscv64.elf --repo hop-os/HopOS --clobber
 EOF

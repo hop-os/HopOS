@@ -27,7 +27,6 @@ Elke ring kiest vrije host-poorten, dus twee runners botsen niet.
 | `SMP=2 sh tools/qemu-test-hop.sh` | hetzelfde met twee cores: kern plus Hop op één core, de app op de andere |
 | `SMP=2 OSCORE=1 sh tools/qemu-test-hop.sh` | de kern verhuist bij boot naar core 1 |
 | `sh tools/qemu-test-welcome.sh` | Hop plaatst welcome met `"ports":{"http":80}`; de kern zet poort 80 door naar het slot, `curl` van de host krijgt de pagina met de bunny en `/health`, en na `DELETE /v1/jobs/welcome` is de poort weer dicht |
-| `GO_ELF=pad sh tools/qemu-test-welcome.sh` | hetzelfde met een Go-welcome (tamago) als artifact: een Go-image met slot-ABI 10 draait ongewijzigd op ABI 1 ([go-apps.md](go-apps.md)) |
 | `sh tools/qemu-test-hop-restart.sh` | Hop wisselt onder welcome vandaan: `POST /restart` met hetzelfde en met een nieuw image, de staat via de kern (`HOPOS_HOP_STATE kept=N`), `HOP_ADOPTED n=1`, welcome blijft in slot 2 met zijn pagina en één plaatsing; een verkeerde som geeft 502 en Hop blijft |
 | `sh tools/qemu-test-hop-fail.sh` | een falende Hop is een falende node: met de watchdog van virt (de i6300esb, die elke ring heeft) geeft `POST /restart` Hop een geldig maar kapot image (appspike); de kern laat het liggen (`HOPOS_HOP_EXIT`, `HOPOS_HOP_DOWN`) en valt (`HOPOS_FATAL`), de pets stoppen, QEMU reset, en de koude boot start de gestagede Hop schoon (geen `HOP_ADOPTED`); de tijd van de val tot `HOP_UP` |
 | `sh tools/qemu-test-smp.sh` | een SMP-app: appspike met `cores: 2` krijgt zijn tweede core in de eigen kooi, telt erop, en houdt beide cores na een herstart door Hop |
@@ -112,8 +111,7 @@ vervangt hem (aaneengeplakt, de laatste waarde wint). Hij komt op elk
 board in het venster van de kern (`image/hopcfg.py`; [boards.md](boards.md),
 "Het config-venster"), en `hop image` van de hop-repo zet er een andere in,
 in een image, een bundel of op een kaart. De kaarten en sticks bouwt
-`tools/mkcard`. Go-apps zoals cloudflared staan in `go/`
-([go-apps.md](go-apps.md)).
+`tools/mkcard`.
 
 Hop zelf komt uit de hop-repo (`agentd-hopos`); de image-scripts bouwen
 hem uit `HOP_DIR` met `tools/hop-build.sh` (tegen de applib van deze

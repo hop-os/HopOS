@@ -35,7 +35,7 @@ pub const SYM_ABI: &str = "github.com/xinix00/HopOS/metal/v2/app/applib.abiVersi
 /// De stempel van de Go-generatie: slot-ABI 10, de laatste van `OLD/metal`.
 /// Die staart is byte voor byte [`crate::ABI_VERSION`] 1, dus een
 /// tamago-image met deze stempel mag erop binnen (bewezen 02-10-2026 op
-/// QEMU met de Go-welcome; `docs/go-apps.md`). Verschuift er ooit iets in de
+/// QEMU met de Go-welcome). Verschuift er ooit iets in de
 /// staart, dan vervalt deze alias met dezelfde versie-ophoging, want dan is
 /// een Go-image precies de stille misread waar de stempel tegen is.
 pub const GO_ABI_VERSION: u64 = 10;

@@ -471,5 +471,4 @@ een verhuizing, niet naar wat de naam van een hart doet vermoeden.
 
 Zie ook: het Rust-handboek (`rustdoc/README.md`, §2 Taken en §4 De executor),
 [stacktask.md](stacktask.md) voor synchrone code op een eigen stack,
-[go-apps.md](go-apps.md) voor apps die in Go blijven, en
-`tools/qemu-test-share.sh` voor de rotatie op een gedeelde core.
+en `tools/qemu-test-share.sh` voor de rotatie op een gedeelde core.

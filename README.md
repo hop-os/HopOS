@@ -2,8 +2,7 @@
 
 **A bare-metal operating system for edge computing. No Linux. One static binary *is* the OS.**
 
-This is HopOS v3, written in Rust. An app whose source is Go, such as
-cloudflared, runs as it is ([docs/go-apps.md](docs/go-apps.md)).
+This is HopOS v3, written in Rust.
 
 The idea: core 0 runs the kernel. Every app runs on its
 own hardware, inside its own hardware-enforced memory partition, natively on
@@ -46,7 +45,6 @@ media/      the O6N video codec (mve) and the optical drive
 applib/     the app runtime; apps link against it
 appspike/   the ABI test app
 apps/       welcome, bench, vitals, display, decode, syncprobe
-go/         apps whose source is Go (cloudflared), built with TamaGo
 jobs/       job specs for the apps on the nodes
 hopos/      the kernel binary; picks exactly one board
 image/      the image builders per board; tools/ the gate, the QEMU tests, the

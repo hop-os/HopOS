@@ -75,6 +75,10 @@ koppen; de labels (R1, O3, F4, K2, N4, ...) zijn dezelfde.
   is headfull), met een laag per board. Waar Hop woont, is de standaard van
   het board (07-11).
 - **O8** Stateless is de standaard (`hopos.storage`).
+- **Go gaat eruit** (Derek, 22-12: "Go mag weg, zelfs, we doen Rust").
+  `go/` (de cloudflared-port en de tamago-patches), zijn doc, zijn jobspec en
+  zijn stap in de release zijn weg; de tunnel is cloudflared-lean, in de
+  Hop-repo.
 
 ## Het hok (07-11; was §15.2)
 
@@ -171,6 +175,11 @@ Polls die nog weg moeten: description.md §4.11. Verder:
   terwijl er geen maximum aantal slots meer is.
 - `Doors::staffed` (`sync/src/doors.rs`) dekt een half gespawnde werkerpool
   af. Onder R3 is een spawn die faalt `fatal`, en dan kan hij weg.
+- **De kern draait nog Go-images:** de Go-stempel (`abi::place`
+  `GO_ABI_VERSION`), de deurbel als interrupt (`CTRL_DOOR_IRQ`, HVC 5) en het
+  log-frame van de system-API (`Kind::Log`). De repo hop-os-surf bouwt er
+  zijn apps nog mee. Stopt die, dan kunnen ze weg; de deurbel zit in de
+  switch-code en vraagt dus een koude boot.
 - **Dode resten in de switch-code** (`cpu/src/el2/switch.rs`, leesrondes
   van 24-10 en 22-12): `CTX_SLEEPS` en `CTX_WAKES` (de arm-switcher schrijft,
   niemand leest), en de tak voor een node-core (`_s2none`), die alleen een

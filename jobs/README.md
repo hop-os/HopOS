@@ -14,7 +14,6 @@ De `.local.json` maak je zelf; hij staat niet in de boom (git negeert
 
 | Spec | Wat | Artifact |
 | --- | --- | --- |
-| `job-cloudflared.json` | cloudflared's eigen `tunnel run` als slot-app (30 MB, 256 MB partitie) | release `apps` van hop-os/HopOS, Go (`-tamago.elf`) |
 | `job-cloudflared-lean.json` | het tunnelprotocol zelf op lean, 4 MB; wijst naar welcome op `10.100.0.2:80` | release van hop-os/hop (`apps/cloudflared-lean`, arm64 en riscv64) |
 | `job-spin.json` | de Spin-server met zijn volume `/spin` | release `rolling` van haas-software/Spin |
 | `job-stulp.json` | Stulp, de huisautomatisering, poort 80 en de attach-poort 7000 | release `apps` van haas-software/stulp |
@@ -46,6 +45,3 @@ https://github.com/hop-os/HopOS/releases/download/apps/welcome-arm64.elf
 voor arm64, `APPS_RISCV64` ook voor riscv64) en zegt hoe ze in `apps` komen; de URL verschuift dus niet
 per versie, en de headfull-config (`image/cfg/headfull.cfg`) start welcome
 van daar.
-De Go-apps (`go/apps-release.sh`, [go-apps.md](../docs/go-apps.md)) staan
-in dezelfde release als `<app>-<arch>-tamago.elf`; `job-cloudflared.json`
-wijst naar die vorm.

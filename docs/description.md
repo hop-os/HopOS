@@ -29,7 +29,7 @@ het beleid.
 ## 2. De lagen
 
 ```
-                 apps/  appspike/  go/ (tamago)           ← apps, elk in een kooi
+                 apps/  appspike/                         ← apps, elk in een kooi
                  applib/  (runtime, leannet, system-API-client)
  ─────────────────────────── abi/ (het contract) ───────────────────────────
  hopos/          de binary: kiest één board, spawnt alle taken, de lijm
@@ -590,9 +590,7 @@ mee; wat een build niet heeft, staat als stub in `off.rs`. Meten gaat op
 | `decode` | Een stream door de VPU (feature `media`) |
 | `cloudflared-lean` | De Cloudflare-tunnel in Rust (TLS 1.3, HTTP/2, Cap'n Proto); sinds 19-10 in de Hop-repo (`apps/cloudflared-lean`), met Hop's release |
 
-Go-apps (`go/`, `docs/go-apps.md`): gebouwd met de gepatchte
-tamago-toolchain tegen de Go-SDK `metal/v2` (buiten deze repo), met een
-eigen netstack. De kern plaatst ze via dezelfde weg (ABI-stempel 10).
+Go bouwt deze repo niet meer (22-12, [besluiten.md](besluiten.md)).
 
 ### 5.9 Bouwen, testen, release
 
@@ -618,7 +616,7 @@ eigen netstack. De kern plaatst ze via dezelfde weg (ABI-stempel 10).
 | `README.md` | Pitch, mapindeling, de belangrijkste commando's |
 | `docs/README.md` | Wat bewezen is op QEMU, de vlakken, images per board |
 | `docs/boards*.md` | Per board de checklist; `boards.md` is UEFI én de config voor alle boards |
-| `docs/flip.md`, `gui.md`, `media.md`, `apps.md`, `go-apps.md` | De vlakken |
+| `docs/flip.md`, `gui.md`, `media.md`, `apps.md` | De vlakken |
 | `docs/heap.md`, `stacktask.md`, `storage-sync.md`, `ipv6.md` | Losse ontwerpen |
 | `docs/measurements.md` | Metingen per board naast v2 |
 | `docs/sequence-hopos.md`, `besluiten.md` | De volgorde in de tijd met per stap de afweging; de besluiten en wat open is |
@@ -683,5 +681,3 @@ opgelost is, staat in git. Gedrag en besluiten:
   jitter-oogsters: bewust gescheiden, wel twee keer review.
 - **syncprobe** kan een rol in appspike worden; replica gebruikt hem, dus
   dat kost afstemming.
-- **cloudflared-lean** (Rust, in de Hop-repo) naast `go/cloudflared` (de
-  upstream-CLI, de Go-SDK, en ABI 1 die vast moet blijven).

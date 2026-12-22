@@ -74,7 +74,7 @@ use core::fmt;
 /// staart, de control-page-offsets, de ringgeometrie, de HVC-nummers en het
 /// systemapi-frame. Daarom laat [`place::build`] ook de Go-stempel
 /// ([`place::GO_ABI_VERSION`]) toe, en draait een tamago-image uit `OLD/`
-/// ongewijzigd (`docs/go-apps.md`). Wie hier 2 van maakt, haalt die alias
+/// ongewijzigd. Wie hier 2 van maakt, haalt die alias
 /// weg of hertaalt de Go-applib mee.
 pub const ABI_VERSION: u32 = 1;
 

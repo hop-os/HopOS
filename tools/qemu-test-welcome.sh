@@ -33,9 +33,7 @@
 #               ziet hem stil zonder intrekking ("slot 2: stopped, partition
 #               and core released HOPOS_SLOT_STOPPED"); daarna antwoordt
 #               127.0.0.1:$WEBPORT niet meer met de pagina. De tijd van het
-#               verzoek tot stil staat in de meting (een Go-welcome kent de
-#               bel niet: dan alleen de intrekking van de poort en
-#               HOPOS_SLOT_STOPPED).
+#               verzoek tot stil staat in de meting.
 #
 # Een HOPOS_PANIC, HOPOS_EXCEPTION, HOPOS_APP_PANIC, HOPOS_HOP_FAULT,
 # HOPOS_HOP_EXIT, HOPOS_HOP_FAIL, HOPOS_SLOT_PUBLISH_FAIL, en bij de stop
@@ -46,10 +44,6 @@
 #   tools/qemu-test-welcome.sh             TIMEOUT=60 standaard, in seconden
 #   KEEP_LOG=pad tools/qemu-test-welcome.sh   bewaart ook een groene console
 #   KEEP_PAGE=pad tools/qemu-test-welcome.sh  bewaart de pagina zoals curl hem gaf
-#   GO_ELF=pad tools/qemu-test-welcome.sh   een Go-welcome (tamago)
-#                                          als artifact (docs/go-apps.md): de
-#                                          Go-app zegt "serving http://" en
-#                                          kent /healthz in plaats van /health
 #   SYSPORT/AGENTPORT/LEADERPORT/ARTPORT/WEBPORT   de host-poorten; standaard
 #                                          vrije van het OS
 #   HOP_DIR=pad                            de hop-repo (standaard ../hop/hop)
@@ -69,27 +63,16 @@ cargo build --quiet --release --target "$TARGET" -p hopos --features board-qemuv
 hop_elf
 
 # De artifact-server: welcome zonder debug-info, de symbolen blijven voor
-# de plaatsing. Met GO_ELF het tamago-image, dat zijn eigen regel en pad heeft.
-UP_MARK="HOPOS_WELCOME_UP port=80"
-HEALTH_PATH=/health
-if [ -n "${GO_ELF:-}" ]; then
-	cp "$GO_ELF" "$ART/welcome.elf"
-	UP_MARK="serving http://"
-	HEALTH_PATH=/healthz
-else
-	apps welcome
-fi
+# de plaatsing.
+apps welcome
 serve
 
 echo "== booten op QEMU virt met Hop (tot ${TIMEOUT}s; leader :$LEADERPORT, artifacts :$ARTPORT, web :$WEBPORT -> gast :80)"
 hop_virt
 
 BOOT_MARKS="HOPOS_BOOT|HOPOS_NET_UP|HOPOS_SYSTEM_UP|HOPOS_HOP_START slot=1 |slot 1: 2 port\\(s\\) published tcp\\+udp on the uplink: :8080 :9080 HOPOS_SLOT_PUBLISH|slot 1: .*HOP_LEADER|slot 1: .*HOP_UP"
-PLACE_MARKS="slot 1: .*HOP_JOB_PLACED slot=2|slot 2: 1 port\\(s\\) published tcp\\+udp on the uplink: :80 HOPOS_SLOT_PUBLISH|slot 2: .*$UP_MARK"
-STOP_MARKS="slot 2: ports withdrawn from the uplink HOPOS_SLOT_UNPUBLISH|slot 2: stopped, partition and core released HOPOS_SLOT_STOPPED"
-if [ -z "${GO_ELF:-}" ]; then
-	STOP_MARKS="$STOP_MARKS|slot 2: applib: stop requested by the kernel, 2500 ms to finish HOPOS_APP_STOP grace_ms=2500|slot 2: applib: shutdown code=0 .*HOPOS_APP_SHUTDOWN"
-fi
+PLACE_MARKS="slot 1: .*HOP_JOB_PLACED slot=2|slot 2: 1 port\\(s\\) published tcp\\+udp on the uplink: :80 HOPOS_SLOT_PUBLISH|slot 2: .*HOPOS_WELCOME_UP port=80"
+STOP_MARKS="slot 2: ports withdrawn from the uplink HOPOS_SLOT_UNPUBLISH|slot 2: stopped, partition and core released HOPOS_SLOT_STOPPED|slot 2: applib: stop requested by the kernel, 2500 ms to finish HOPOS_APP_STOP grace_ms=2500|slot 2: applib: shutdown code=0 .*HOPOS_APP_SHUTDOWN"
 RED="HOPOS_PANIC|HOPOS_FATAL|HOPOS_EXCEPTION|HOPOS_APP_PANIC|HOPOS_HOP_FAULT|HOPOS_HOP_EXIT|HOPOS_HOP_FAIL|HOPOS_SLOT_PUBLISH_FAIL|HOPOS_APP_STOP_FORCED"
 
 JOB='{"name":"welcome","driver":"hop","artifacts":[{"url":"http://10.0.2.2:'"$ARTPORT"'/welcome.elf"}],"memory_limit":33554432,"ports":{"http":80}}'
@@ -112,7 +95,7 @@ while alive && [ -z "$PAGE_OK" ]; do
 		code="$(curl -s -m 5 -o "$PAGE" -w '%{http_code}' "http://127.0.0.1:$WEBPORT/" 2>/dev/null || true)"
 		if [ "$code" = 200 ] && grep -q -F '( -.-)' "$PAGE" && grep -q 'slot 2' "$PAGE"; then
 			PAGE_OK="HTTP $code, $(wc -c <"$PAGE" | tr -d ' ') bytes"
-			HEALTH="$(curl -s -m 5 -w ' HTTP %{http_code}' "http://127.0.0.1:$WEBPORT$HEALTH_PATH" 2>&1 || true)"
+			HEALTH="$(curl -s -m 5 -w ' HTTP %{http_code}' "http://127.0.0.1:$WEBPORT/health" 2>&1 || true)"
 			break
 		fi
 	fi
@@ -159,8 +142,8 @@ else
 	fail=1
 fi
 case "$HEALTH" in
-"ok"*"HTTP 200") echo "   ok  GET $HEALTH_PATH: $(printf '%s' "$HEALTH" | tr '\n' ' ')" ;;
-*) echo "   ROOD GET $HEALTH_PATH: ${HEALTH:-nooit gevraagd}"; fail=1 ;;
+"ok"*"HTTP 200") echo "   ok  GET /health: $(printf '%s' "$HEALTH" | tr '\n' ' ')" ;;
+*) echo "   ROOD GET /health: ${HEALTH:-nooit gevraagd}"; fail=1 ;;
 esac
 case "$DELETED" in
 *"HTTP 2"*) echo "   ok  DELETE /v1/jobs/welcome: $DELETED" ;;

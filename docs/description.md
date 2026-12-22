@@ -450,9 +450,8 @@ naar deze tabel. Verder pollt niets (O4, 01-11).
 | De p-states op de M4 | `board/apple/src/lib.rs` (`PSTATE_WATCH_EVERY`) | 2 s | Een meting, alleen-lezen: de APSC heeft geen melding naar ons |
 
 Geen poll maar een klok, omdat de klok het werk is: het aaien van de
-watchdog (2 s), `HOPOS_TICK` (1 s), de telemetrie (1 s), de flow-expiry van
-de NAT (30 s), de commit van hopfs (`COMMIT_EVERY`), de meetregel van de
-schijf (10 s), de timers van TCP en de vernieuwing van de DHCP-lease.
+watchdog (2 s), `HOPOS_TICK` (1 s), de telemetrie (1 s), de commit van
+hopfs (`COMMIT_EVERY`), de meetregel van de schijf (10 s), de timers van TCP en de vernieuwing van de DHCP-lease.
 
 Nog open: een poll die weg moet, naar een bel, of anders de tabel hierboven
 in.

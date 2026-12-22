@@ -1140,6 +1140,96 @@ fn vol_slot_neemt_altijd_de_oudste_gesloten_flow() {
     assert!(io.logs.borrow().is_empty());
 }
 
+/// Zonder een veeg op de klok (weg sinds 22-12): wat een slot achterliet en
+/// daarna stilviel, kost niemand een flow. Een slot op zijn quotum van 512
+/// dat verlopen is, veegt bij zijn eerste nieuwe flow alles in één keer.
+#[test]
+fn een_stilgevallen_slot_op_zijn_quotum_ruimt_zichzelf_op() {
+    for (proto, idle) in [(PROTO_UDP, UDP_IDLE), (PROTO_TCP, TCP_IDLE)] {
+        let (mut nat, mut io) = setup();
+        for i in 0..MAX_FLOWS_PER_SLOT as u16 {
+            flow_for(&mut nat, &mut io, proto, 1, 1000 + i, EXT_IP, 443, T0).unwrap();
+        }
+        // Nog niet verlopen: het quotum houdt, ook na een vergeefse veeg.
+        let vol = T0 + idle;
+        assert!(flow_for(&mut nat, &mut io, proto, 1, 60000, EXT_IP, 443, vol).is_none());
+        assert_eq!(nat.flows.count(1), MAX_FLOWS_PER_SLOT);
+        // Hoogstens één cadans later gaan alle verlopen flows tegelijk weg.
+        let later = vol + FLOW_SWEEP_EVERY;
+        assert!(flow_for(&mut nat, &mut io, proto, 1, 60000, EXT_IP, 443, later).is_some());
+        assert_eq!((nat.flows.len(), nat.flows.count(1)), (1, 1));
+    }
+}
+
+/// Acht stilgevallen slots houden samen de hele tabel van 4096 vast: het
+/// negende slot veegt hem, ook al is geen van die flows van hem, en een flow
+/// die nog leeft blijft staan.
+#[test]
+fn een_volle_tabel_van_stille_slots_houdt_een_ander_slot_niet_tegen() {
+    let (mut nat, mut io) = setup();
+    for slot in 1..=crate::flows::MAX_FLOWS / MAX_FLOWS_PER_SLOT {
+        for i in 0..MAX_FLOWS_PER_SLOT as u16 {
+            flow_for(
+                &mut nat,
+                &mut io,
+                PROTO_UDP,
+                slot,
+                1000 + i,
+                EXT_IP,
+                443,
+                T0,
+            )
+            .unwrap();
+        }
+    }
+    assert!(nat.flows.is_full());
+    let now = T0 + UDP_IDLE + SEC;
+    let levend = nat
+        .flows
+        .by_fwd(&FKey(PROTO_UDP, port_ip4(3), EXT_IP, 1007, 443))
+        .unwrap();
+    age(&mut nat, levend, now - SEC);
+    assert!(flow_for(&mut nat, &mut io, PROTO_UDP, 9, 1000, EXT_IP, 443, now).is_some());
+    assert_eq!(nat.flows.len(), 2, "de nieuwe en de levende, verder niets");
+    assert_eq!((nat.flows.count(3), nat.flows.count(9)), (1, 1));
+    assert_eq!(io.stats.nat_flow_full.load(Relaxed), 0);
+}
+
+/// Onder het quotum blijft een verlopen flow in de tabel staan, maar hij
+/// doet niets meer: een laat antwoord komt niet binnen (en ruimt hem op), en
+/// dezelfde verbinding opnieuw krijgt een verse flow.
+#[test]
+fn een_verlopen_flow_onder_het_quotum_telt_niet_meer() {
+    let (mut nat, mut io) = setup();
+    io.attach(1);
+    let mut start = |nat: &mut Nat, now| {
+        let id = flow_for(nat, &mut io, PROTO_UDP, 1, 5555, EXT_IP, 53, now).unwrap();
+        *nat.flows.get(id).unwrap()
+    };
+    let oud = start(&mut nat, T0);
+    let now = T0 + UDP_IDLE + SEC;
+    let vers = start(&mut nat, now);
+    assert_eq!((nat.flows.len(), vers.seen), (1, now));
+    assert_ne!(
+        vers.node_port, oud.node_port,
+        "de verlopen flow leefde door"
+    );
+    let mut laat = mk_frame(
+        PROTO_UDP,
+        NIC_MAC,
+        GW_MAC0,
+        EXT_IP,
+        NODE_IP,
+        53,
+        vers.node_port,
+        b"laat",
+    );
+    let dan = now + UDP_IDLE + SEC;
+    assert!(!nat.inbound(&mut io, &mut laat, dan));
+    assert!(io.read(1).is_none(), "een laat antwoord kwam nog binnen");
+    assert_eq!((nat.flows.len(), nat.flows.count(1)), (0, 0));
+}
+
 /// De eerste masquerade-poort ligt per boot ergens anders, en altijd in
 /// het bereik.
 #[test]

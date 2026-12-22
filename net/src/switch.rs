@@ -30,8 +30,7 @@ use core::sync::atomic::{
     AtomicBool,
     Ordering::{AcqRel, Relaxed, Release},
 };
-use core::time::Duration;
-use executor::{Executor, Sleeper};
+use executor::Sleeper;
 use sync::mpsc::Mailbox;
 use sync::spsc::{Receiver, Sender};
 use sync::{Either, LocalCell, Oneshot, Signal, select, yield_now};
@@ -111,8 +110,6 @@ pub enum Command<'a, R, W> {
         /// Bevestiging.
         ack: &'a Ack,
     },
-    /// De tik van de flow-expiry-taak: veeg de verlopen flows.
-    Sweep,
 }
 
 /// De poortentabel zoals de deur van de executor hem ziet: per poort het
@@ -491,7 +488,6 @@ impl<'a, R: Reader, W: Writer> Switch<'a, R, W> {
 
     /// Voert één commando uit.
     pub fn handle(&mut self, cmd: Command<'a, R, W>) {
-        let now = (self.core.cfg.now)();
         match cmd {
             Command::Attach { slot, tx, rx, ack } => ack.put(self.attach(slot, tx, rx).map(|()| 0)),
             Command::Detach { slot, ack } => ack.put(self.detach(slot).map(|()| 0)),
@@ -514,7 +510,6 @@ impl<'a, R: Reader, W: Writer> Switch<'a, R, W> {
                 self.nat.set_uplink(uplink);
                 ack.put(Ok(0));
             }
-            Command::Sweep => self.nat.sweep(now),
         }
     }
 
@@ -742,20 +737,6 @@ impl<'a, R: Reader, W: Writer> Switch<'a, R, W> {
                 self.handle(cmd);
             }
         }
-    }
-}
-
-/// De flow-expiry-taak: elke `FLOW_SWEEP_EVERY` een `Sweep` in de
-/// brievenbus. De tabel blijft van de actor; deze taak is alleen de klok.
-/// Vol = deze tik overslaan (de volgende komt, en een volle pool veegt zelf).
-pub async fn flow_expiry<R: Reader, W: Writer, const T: usize, const M: usize>(
-    exec: &'static Executor<T, M>,
-    commands: &Commands<'_, R, W>,
-) {
-    let every = Duration::from_nanos(crate::nat::FLOW_SWEEP_EVERY);
-    loop {
-        exec.after(every).await;
-        let _ = commands.try_send(Command::Sweep);
     }
 }
 

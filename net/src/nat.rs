@@ -56,10 +56,12 @@ const UDP_IDLE: u64 = 60 * SEC;
 /// legitieme half-close zijn en houdt daarom gewoon de TCP-timeout.
 const TCP_CLOSING_IDLE: u64 = 60 * SEC;
 
-/// Echte wall-clock-expiry zonder scan per pakket. De kortste TTL is een
-/// minuut; twee vegen per TTL houden het terugwinnen tijdig zonder core 0
-/// elke seconde door 4096 entries te laten lopen.
-pub const FLOW_SWEEP_EVERY: u64 = 30 * SEC;
+/// De minste tijd tussen twee vegen onder druk ([`Nat::maybe_sweep`]). De
+/// kortste TTL is een minuut; twee vegen per TTL houden het terugwinnen
+/// tijdig zonder core 0 bij elke geweigerde flow door 4096 entries te laten
+/// lopen. Er is geen veeg op de klok (tot 22-12 wel): een verlopen flow telt
+/// niet meer bij het opzoeken, en wie plaats nodig heeft, veegt.
+const FLOW_SWEEP_EVERY: u64 = 30 * SEC;
 const FLOW_LOG_EVERY: u64 = 30 * SEC;
 
 /// Het plafond van de publicatietabel.
@@ -846,19 +848,14 @@ impl Nat {
         }
     }
 
-    /// De veeg van de flow-expiry-tik: maakt de idle-timeouts echt, ook
-    /// onder de quota en zonder een nieuwe allocatie.
-    pub fn sweep(&mut self, now: u64) {
-        self.sweep_expired(now);
-        self.next_sweep = now.saturating_add(FLOW_SWEEP_EVERY);
-    }
-
-    /// Een drukgedreven veeg, begrensd in tempo.
+    /// De veeg van alle verlopen flows, alleen onder druk (een vol slot of
+    /// een volle tabel) en begrensd in tempo.
     fn maybe_sweep(&mut self, now: u64) {
         if self.next_sweep != 0 && now < self.next_sweep {
             return;
         }
-        self.sweep(now);
+        self.sweep_expired(now);
+        self.next_sweep = now.saturating_add(FLOW_SWEEP_EVERY);
     }
 }
 

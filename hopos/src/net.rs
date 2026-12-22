@@ -316,9 +316,9 @@ impl fmt::Display for Error {
 }
 
 /// Zet het netwerkvlak op en spawnt zijn taken, in de volgorde van het
-/// handboek §4 (de pompen eerst): de RX-pomp, de switch, de flow-expiry, de
-/// host-taak. De host-taak haalt de lease, zet de stack op en spawnt dan de
-/// DHCP-keeper en de system-listener.
+/// handboek §4 (de pompen eerst): de RX-pomp, de switch, de host-taak. De
+/// host-taak haalt de lease, zet de stack op en spawnt dan de DHCP-keeper en
+/// de system-listener.
 ///
 /// Met `lease` (die van de vorige kern, de warme flip) neemt de host-taak
 /// hem over in plaats van DHCP.
@@ -410,8 +410,6 @@ pub(crate) fn start<D: Device + 'static>(
     exec.spawn(async move { sw.run(&mut sw_buf).await })
         .map_err(|_| Error::Spawn("switch"))?;
     SWITCH_UP.store(true, Relaxed);
-    exec.spawn(switch::flow_expiry(exec, &COMMANDS))
-        .map_err(|_| Error::Spawn("flow expiry"))?;
     println!(
         "net: switch up, host rings 2x{} bytes HOPOS_SWITCH_UP",
         HOST_RING_DATA

@@ -270,8 +270,7 @@ Te wegen:
      en een vrijgekomen taakslot hergebruikt zijn index.
    - **Waarom `SWITCH_UP` na de spawn:** wie op een bevestiging wil wachten,
      kijkt eerst hier.
-4. `flow_expiry`: elke 30 s een veeg.
-5. De host-taak `Node::run`, in deze volgorde:
+4. De host-taak `Node::run`, in deze volgorde:
    1. **De link** (`LINK_UP`, de pomp-taak wacht erop) en **de
       DHCP-lease**, rauw over de host-ringen: één leandhcp-client zonder
       termijn, die in vaste rondes van 3 s opnieuw vraagt tot er een lease
@@ -288,12 +287,12 @@ Te wegen:
      gepubliceerde poorten van het verkeer voor de node zelf.
    - De onderlinge volgorde van keeper, system-listener en console-listener:
      *geen reden gedocumenteerd*. Ze zijn onafhankelijk.
-6. In `boot` wikkelt `net::doorbell` de slaper.
+5. In `boot` wikkelt `net::doorbell` de slaper.
    - **Waarom:** een kick van een app haalde de OS-core uit WFE, maar
      niemand belde de switch. Elk frame wachtte dan op de failsafe van 1 ms
      (dbc522f, 30-09: 875 → 11 failsafe-wekken/s).
 
-**Het gevolg van stap 5: de system-API bestaat pas na een DHCP-lease.**
+**Het gevolg van stap 4: de system-API bestaat pas na een DHCP-lease.**
 Daarom wacht de plaatsing van Hop op `NET_READY` (§5.2): zijn eerste call
 vindt de listener.
 

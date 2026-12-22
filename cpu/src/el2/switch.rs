@@ -30,10 +30,10 @@ use super::dispatch::{
 };
 use super::layout::{
     CTX_BOOT_ARG, CTX_BOOT_PC, CTX_CTRL_PA, CTX_GPRS, CTX_KICK_PENDING, CTX_KICK_TARGET,
-    CTX_NEXT_PA, CTX_REGIME, CTX_RESUME, CTX_RING_HEAD_PA, CTX_SLEEPS, CTX_SP, CTX_STATE,
-    CTX_VTTBR, CTX_WAKE, CTX_WAKE_NO_PEEK, CTX_WAKES, CtxState, PARK_CODE_OFF, PARK_MBOX_OFF,
-    PARK_PARKED, ROSTER_CAP, ROSTER_ENTRIES, SCHED_COUNT, SCHED_CURRENT, SCHED_CURSOR,
-    SCHED_LIST_PA, SCHED_MBOX_CTX, SCHED_MBOX_PC, SCHED_S2_PA, SCHED_SCRATCH,
+    CTX_NEXT_PA, CTX_REGIME, CTX_RESUME, CTX_RING_HEAD_PA, CTX_SP, CTX_STATE, CTX_VTTBR, CTX_WAKE,
+    CTX_WAKE_NO_PEEK, CtxState, PARK_CODE_OFF, PARK_MBOX_OFF, PARK_PARKED, ROSTER_CAP,
+    ROSTER_ENTRIES, SCHED_COUNT, SCHED_CURRENT, SCHED_CURSOR, SCHED_LIST_PA, SCHED_MBOX_CTX,
+    SCHED_MBOX_PC, SCHED_S2_PA, SCHED_SCRATCH,
 };
 use super::oscore::{
     SCHED_OS_KICK, SCHED_OS_KICK_PA, SCTLR_EL1_CLEAN, SPSR_EL1H_MASKED, apple_kick_target,
@@ -420,12 +420,8 @@ global_asm!(
 // geyielde app loopt door, dus dit wekt ~elke ms, en een al gearriveerd
 // event valt er meteen doorheen: geen verloren wek. Ook als iedereen leeft
 // maar niemand due is komt de rotatie hier: de event stream is dan de
-// wekker. Tellen op de bewoner in x1: tientallen per seconde is slaap,
-// miljoenen is spin.
+// wekker.
 .L\p\()_sleep:
-    ldr x0, [x1, #{sleeps}]
-    add x0, x0, #1
-    str x0, [x1, #{sleeps}]
     .if \apple
     // Apple: WFE slaapt hier niet (CYC_OVRD, buiten bereik op de M4) en de
     // event stream wekt niets. m1n1's recept: wfi, en de fast IPI van HOP's
@@ -639,9 +635,6 @@ global_asm!(
     str x5, [x4, #{kick_pending}]
     dsb sy
     str xzr, [x4, #{wake}]
-    ldr x5, [x4, #{wakes}]
-    add x5, x5, #1
-    str x5, [x4, #{wakes}]
     dsb sy
     .if \apple
     // Op Apple ook meteen de fast IPI: core | cluster << 16 uit aff0/aff1.
@@ -743,11 +736,7 @@ global_asm!(
     msr vpidr_el2, x4
     mrs x4, mpidr_el1
     msr vmpidr_el2, x4
-    // Het kooi-profiel op de vertrouwde tabel: 0 = node-core (geen kooi),
-    // anders een app-core met stage-2 (Derek: "bijna hergebruiken = een
-    // gedeelde functie").
-    cmp x2, #0
-    b.eq .L\p\()_s2none
+    // Het kooi-profiel op de vertrouwde tabel.
     hopos_el2_vtcr
     lsl x5, x6, #{vmid_shift}
     orr x5, x5, x2
@@ -758,22 +747,6 @@ global_asm!(
     // FMO ook hier: zonder stond hij alleen op de eerste core van een app, en
     // kreeg de tweede de fast IPI als EL1-exception (M4, 02-09).
     hopos_el2_hcr_cage \vhe
-    b .L\p\()_s2done
-.L\p\()_s2none:
-    // Node-core: VM=0, SMC niet getrapt. VTTBR = 0, want ook bij VM=0 tagt
-    // het silicium TLB-entries op VTTBR.VMID en een geërfde VMID liet deze
-    // core stale vertalingen houden na een map-wijziging van de node.
-    mov x4, #0
-    msr vttbr_el2, x4
-    isb
-    tlbi vmalls12e1
-    dsb sy
-    mov x4, #{hcr_rw}
-    .if \vhe
-    orr x4, x4, #{hcr_e2h}
-    .endif
-    msr hcr_el2, x4
-.L\p\()_s2done:
     hopos_el2_i_hygiene
     // Het geërfde EL1-regime van de dispatchende primaire, voor de stub.
     ldr x5, [x1, #{c_smp_mair}]
@@ -869,12 +842,10 @@ hopos_el2_park_end:
     ctx_sp = const CTX_SP,
     state = const CTX_STATE,
     ctrl_pa = const CTX_CTRL_PA,
-    sleeps = const CTX_SLEEPS,
     ring_head = const CTX_RING_HEAD_PA,
     vttbr = const CTX_VTTBR,
     boot_arg = const CTX_BOOT_ARG,
     boot_pc = const CTX_BOOT_PC,
-    wakes = const CTX_WAKES,
     next_pa = const CTX_NEXT_PA,
     no_peek_bit = const WAKE_NO_PEEK_BIT,
     rx_armed_bit = const RX_ARMED_BIT,

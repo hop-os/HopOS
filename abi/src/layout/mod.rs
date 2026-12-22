@@ -597,9 +597,6 @@ pub const CTX_WAKE: u64 = 464;
 /// doorbell. Zonder dit bit keerde de slaap van een semafoor-wachter meteen
 /// terug zolang er RX lag die niemand draineerde (QEMU 03-09).
 pub const CTX_WAKE_NO_PEEK: u64 = 1 << 63;
-/// Hoe vaak de switcher met deze bewoner als laatste ging slapen: tientallen
-/// per seconde is slaap, miljoenen is spin.
-pub const CTX_SLEEPS: u64 = 472;
 /// Het affiniteitswoord van de core die als laatste met deze bewoner
 /// yieldde: het adres waarop een sibling hem wekt (HVC #4).
 pub const CTX_KICK_TARGET: u64 = 480;
@@ -607,8 +604,6 @@ pub const CTX_KICK_TARGET: u64 = 480;
 /// nul, want nul is fysieke core 0: de O6N-hang van 21-09, waar een dode
 /// ketenschakel élke wek naar de primaire opving.
 pub const CTX_KICK_NONE: u64 = 1 << 63;
-/// Hoe vaak een sibling deze bewoner via HVC #4 wekte.
-pub const CTX_WAKES: u64 = 488;
 /// ARM: de VTTBR_EL2 van de eenheid waar deze bewoner bij hoort (zijn eigen
 /// L1 en VMID, of die van de primaire). Door de kern gezet vóór de
 /// dispatch; buiten elke kooi, dus niet te vervalsen. De VMID deelt de kern
@@ -731,12 +726,10 @@ pub struct CtxBlock {
     _pad0: u64,
     /// [`CTX_WAKE`].
     pub wake: u64,
-    /// [`CTX_SLEEPS`].
-    pub sleeps: u64,
+    _pad1: u64,
     /// [`CTX_KICK_TARGET`].
     pub kick_target: u64,
-    /// [`CTX_WAKES`].
-    pub wakes: u64,
+    _pad2: u64,
     /// [`CTX_VTTBR`].
     pub vttbr: u64,
     /// [`CTX_ASID`].
@@ -745,17 +738,17 @@ pub struct CtxBlock {
     pub revoke: u64,
     /// [`CTX_RING_HEAD_PA`].
     pub ring_head_pa: u64,
-    _pad2: u64,
+    _pad3: u64,
     /// [`CTX_KICK_PENDING`].
     pub kick_pending: u64,
     /// [`CTX_BOOT_ARG`].
     pub boot_arg: u64,
     /// [`CTX_FP_BITS`].
     pub fp_bits: u64,
-    _pad3: [u64; 2],
+    _pad4: [u64; 2],
     /// [`CTX_NEXT_PA`].
     pub next_pa: u64,
-    _pad4: [u64; 23],
+    _pad5: [u64; 23],
     /// [`CTX_SMP`].
     pub smp: [u64; 32],
 }
@@ -769,9 +762,7 @@ const _: () = assert!(offset_of!(CtxBlock, sp) as u64 == CTX_SP);
 const _: () = assert!(offset_of!(CtxBlock, resume) as u64 == CTX_RESUME);
 const _: () = assert!(offset_of!(CtxBlock, regime) as u64 == CTX_REGIME);
 const _: () = assert!(offset_of!(CtxBlock, wake) as u64 == CTX_WAKE);
-const _: () = assert!(offset_of!(CtxBlock, sleeps) as u64 == CTX_SLEEPS);
 const _: () = assert!(offset_of!(CtxBlock, kick_target) as u64 == CTX_KICK_TARGET);
-const _: () = assert!(offset_of!(CtxBlock, wakes) as u64 == CTX_WAKES);
 const _: () = assert!(offset_of!(CtxBlock, vttbr) as u64 == CTX_VTTBR);
 const _: () = assert!(offset_of!(CtxBlock, asid) as u64 == CTX_ASID);
 const _: () = assert!(offset_of!(CtxBlock, fp_bits) as u64 == CTX_FP_BITS);

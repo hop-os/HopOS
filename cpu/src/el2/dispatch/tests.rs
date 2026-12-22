@@ -5,7 +5,7 @@ use super::*;
 use crate::el2::harness::{Buf, Kit, plan};
 use crate::el2::roster::{self, forget, residents};
 use abi::checksum::fnv64;
-use abi::layout::{CTX_BOOT_PC, CTX_NEXT_PA, CTX_OFF, CTX_SLEEPS, CTX_SMP, SCHED_COUNT};
+use abi::layout::{CTX_BOOT_PC, CTX_NEXT_PA, CTX_OFF, CTX_SMP, SCHED_COUNT};
 
 fn core(i: usize) -> Core {
     Core::new(i).unwrap()
@@ -298,8 +298,6 @@ fn ctx_state_reads_what_the_switcher_writes() {
     }
     ctx_write(ctx.pa(), CTX_STATE, 9);
     assert_eq!(ctx_state(ctx.pa()), None);
-    ctx_write(ctx.pa(), CTX_SLEEPS, 42);
-    assert_eq!(ctx_read(ctx.pa(), CTX_SLEEPS), 42);
     ctx_write(ctx.pa(), CTX_BOOT_PC, 7);
     ctx_write(ctx.pa(), CTX_NEXT_PA, ctx.base);
     assert_eq!(ctx_read(ctx.pa(), CTX_NEXT_PA), ctx.base);

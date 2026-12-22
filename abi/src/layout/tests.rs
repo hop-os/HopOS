@@ -132,9 +132,7 @@ fn ctx_revoke_own_line() {
         ("CTX_RESUME", CTX_RESUME, 16),
         ("CTX_REGIME", CTX_REGIME, CTX_REGIME_ARM_WORDS * 8),
         ("CTX_WAKE", CTX_WAKE, 8),
-        ("CTX_SLEEPS", CTX_SLEEPS, 8),
         ("CTX_KICK_TARGET", CTX_KICK_TARGET, 8),
-        ("CTX_WAKES", CTX_WAKES, 8),
     ];
     let rl = CTX_REVOKE / LINE;
     for (name, off, size) in written {

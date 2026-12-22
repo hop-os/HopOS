@@ -180,9 +180,3 @@ Polls die nog weg moeten: description.md §4.11. Verder:
   log-frame van de system-API (`Kind::Log`). De repo hop-os-surf bouwt er
   zijn apps nog mee. Stopt die, dan kunnen ze weg; de deurbel zit in de
   switch-code en vraagt dus een koude boot.
-- **Dode resten in de switch-code** (`cpu/src/el2/switch.rs`, leesrondes
-  van 24-10 en 22-12): `CTX_SLEEPS` en `CTX_WAKES` (de arm-switcher schrijft,
-  niemand leest), en de tak voor een node-core (`_s2none`), die alleen een
-  toets nog raakt. Ze wachten op een release die toch koud gestart wordt:
-  elke wijziging in deze code verandert zijn som, en dan weigert een
-  draaiende kern de warme flip (`HOPOS_FLIP_REFUSED switch code mismatch`).

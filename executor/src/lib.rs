@@ -34,8 +34,8 @@
 //! een rij; de volgende ronde zet hem op die plaats. Geen plaats is dus een
 //! fout van `spawn` ([`SpawnError::TooMany`]), nooit een stille drop. Tot
 //! 21-11 was de tabel vast, gaf `spawn` toch `Ok`, en ging een taak die de
-//! ronde geen plaats gaf weg ([`Stats::dropped`], `HOPOS_TASK_DROPPED`; dat
-//! kan nu niet meer, de teller blijft als vangnet).
+//! ronde geen plaats gaf weg. Dat kan nu niet meer; gebeurt het toch, dan is
+//! de boekhouding stuk en is het een panic.
 //!
 //! De timers ([`timers`]) hebben geen vast plafond meer: `TIMERS` is de
 //! beginmaat, de tabel verdubbelt op het koude pad tot [`TIMER_CEILING`] en
@@ -145,10 +145,6 @@ pub struct Stats {
     pub polls: AtomicU64,
     /// Keren geslapen.
     pub sleeps: AtomicU64,
-    /// Taken die geen slot kregen (gedropt): `spawn` gaf `Ok`, maar de
-    /// ronde vond geen plaats. Sinds 21-11 neemt `spawn` de plaats zelf,
-    /// dus dit blijft nul; een vangnet dat luid zegt als dat ooit niet zo is.
-    pub dropped: AtomicU64,
     /// De hoogste stand van taken tegelijk (geplaatst plus in de rij).
     pub tasks_peak: AtomicU64,
     /// Blokken van 64 plaatsen die de takentabel op de heap bijnam.
@@ -403,7 +399,6 @@ impl<const TASKS: usize, const TIMERS: usize> Executor<TASKS, TIMERS> {
                 rounds: AtomicU64::new(0),
                 polls: AtomicU64::new(0),
                 sleeps: AtomicU64::new(0),
-                dropped: AtomicU64::new(0),
                 tasks_peak: AtomicU64::new(0),
                 task_grows: AtomicU64::new(0),
                 timer_overflows: AtomicU64::new(0),
@@ -610,6 +605,10 @@ impl<const TASKS: usize, const TIMERS: usize> Executor<TASKS, TIMERS> {
         unsafe { Waker::from_raw(raw) }
     }
 
+    #[expect(
+        clippy::panic,
+        reason = "een taak met een plaats en geen slot: de boekhouding is stuk, en de taak stil weggooien verbergt dat"
+    )]
     fn drain_spawns(&'static self) -> bool {
         let mut worked = false;
         while let Some((task, name)) = self.spawn.try_recv() {
@@ -617,25 +616,18 @@ impl<const TASKS: usize, const TIMERS: usize> Executor<TASKS, TIMERS> {
             let free = (0..TASK_CEILING)
                 .map_while(|i| self.slot(i).map(|s| (i, s)))
                 .find(|(_, s)| s.is_free());
-            match free {
-                Some((i, slot)) => {
-                    *slot.task.borrow_mut() = Some(task);
-                    slot.name.set(name);
-                    let word = &self.ready[i / 64];
-                    slot.bit.store(1 << (i % 64), Relaxed);
-                    slot.remote.store(self.remote.load(Acquire), Release);
-                    slot.word
-                        .store(core::ptr::from_ref(word).cast_mut(), Release);
-                    word.fetch_or(1 << (i % 64), Release);
-                }
-                None => {
-                    // Kan niet (zie `ensure_slot`); als het toch gebeurt:
-                    // luid, en de plaats terug.
-                    self.stats.dropped.fetch_add(1, Relaxed);
-                    self.claimed.fetch_sub(1, AcqRel);
-                    drop(task);
-                }
-            }
+            let Some((i, slot)) = free else {
+                // Kan niet: `spawn` nam de plaats al (zie `ensure_slot`).
+                panic!("executor: no slot for {name}, which spawn gave a place");
+            };
+            *slot.task.borrow_mut() = Some(task);
+            slot.name.set(name);
+            let word = &self.ready[i / 64];
+            slot.bit.store(1 << (i % 64), Relaxed);
+            slot.remote.store(self.remote.load(Acquire), Release);
+            slot.word
+                .store(core::ptr::from_ref(word).cast_mut(), Release);
+            word.fetch_or(1 << (i % 64), Release);
         }
         worked
     }
@@ -1338,7 +1330,6 @@ mod tests {
         assert_eq!(e.live_tasks(), 9);
         assert_eq!(e.task_capacity(), 8 + 64);
         assert_eq!(e.stats.task_grows.load(SeqCst), 1);
-        assert_eq!(e.stats.dropped.load(SeqCst), 0);
     }
 
     /// Tot het plafond van 512 groeit de tabel in blokken; de 513e spawn is
@@ -1372,7 +1363,6 @@ mod tests {
         e.spawn(core::future::pending()).unwrap();
         e.step();
         assert_eq!(e.live_tasks(), TASK_CEILING);
-        assert_eq!(e.stats.dropped.load(SeqCst), 0);
     }
 
     /// Een taak die 20 ms rekent zonder yield is de langste beurt, met zijn
@@ -1491,6 +1481,5 @@ mod tests {
         while e.step() {}
         assert_eq!(e.live_tasks(), 0);
         assert_eq!(e.stats.task_grows.load(SeqCst), grown);
-        assert_eq!(e.stats.dropped.load(SeqCst), 0);
     }
 }

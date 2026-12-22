@@ -230,7 +230,6 @@ mod tests {
             e.step();
         }
         assert_eq!(e.live_tasks(), 300);
-        assert_eq!(e.stats.dropped.load(Relaxed), 0);
         while n < executor::TASK_CEILING {
             e.spawn(core::future::pending()).unwrap();
             n += 1;
@@ -247,16 +246,10 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_task_is_told_once_and_a_timer_overflow_once_per_run() {
+    fn a_timer_overflow_is_told_once_per_run() {
         let s = executor::Stats::default();
         let mut l = Losses::default();
         assert_eq!(l.check(&s), Lost::default());
-        // Twee taken zonder plaats: één regel met beide, daarna niets meer.
-        s.dropped.store(2, Relaxed);
-        assert_eq!(l.check(&s).dropped, 2);
-        assert_eq!(l.check(&s), Lost::default());
-        s.dropped.store(3, Relaxed);
-        assert_eq!(l.check(&s).dropped, 1);
         // Een timer zonder slot telt per poll zolang hij spint: één regel
         // bij het begin van de reeks, niet per slag.
         s.timer_overflows.store(40, Relaxed);
@@ -309,15 +302,11 @@ impl Watch {
     }
 }
 
-/// Wat de heartbeat al meldde van de executor van de primaire: taken die
-/// geen plaats kregen terwijl `spawn` Ok gaf, timers zonder plaats (sinds
-/// 21-11 alleen nog bij een volle heap of het plafond), en de hoogste stand
-/// van de timers. De kern meldt het eerste in zijn tik
-/// (`HOPOS_TASK_DROPPED`); een app meldde tot 24-10 geen van beide, dus zo'n
-/// taak verdween stil (F15).
+/// Wat de heartbeat al meldde van de executor van de primaire: timers
+/// zonder plaats (sinds 21-11 alleen nog bij een volle heap of het plafond),
+/// en de hoogste stand van de timers en van de taken.
 #[derive(Default)]
 struct Losses {
-    dropped: u64,
     overflows: u64,
     /// De vorige slag zag de overloop van de timers ook groeien.
     overflowing: bool,
@@ -355,8 +344,6 @@ impl Peak {
 /// Wat één slag nieuw zag.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Lost {
-    /// Taken gedropt sinds de vorige slag.
-    dropped: u64,
     /// Het totaal van de overloop, alleen op de eerste slag van een reeks:
     /// een timer zonder slot telt bij elke poll zolang hij spint, en dat is
     /// één melding waard, niet één per slag.
@@ -370,10 +357,7 @@ struct Lost {
 
 impl Losses {
     fn check(&mut self, s: &executor::Stats) -> Lost {
-        let d = s.dropped.load(Relaxed);
         let o = s.timer_overflows.load(Relaxed);
-        let dropped = d.wrapping_sub(self.dropped);
-        self.dropped = d;
         let grew = o != self.overflows;
         let overflows = (grew && !self.overflowing).then_some(o);
         self.overflows = o;
@@ -381,7 +365,6 @@ impl Losses {
         let peak = self.peak.check(s.timers_peak.load(Relaxed), TIMERS);
         let tasks = self.tasks.check(s.tasks_peak.load(Relaxed), TASKS);
         Lost {
-            dropped,
             overflows,
             peak,
             tasks,
@@ -394,10 +377,9 @@ impl Losses {
 /// ([`App::stop`]) en krijgt de app zijn gratie ([`App::stop_grace`]) om
 /// uit `main` terug te keren (de main-schil doet dan het net-afscheid en de
 /// exit); is hij dan nog niet terug, dan doet de heartbeat dat afscheid
-/// zelf. Elke slag meldt ook wat de executor verloor ([`Losses`]): één
-/// regel per gedropte reeks taken, één per reeks timers zonder plaats, en
-/// de hoogste stand van de timers en van de taken als die de beginmaat
-/// passeert of verdubbelt (`HOPOS_TIMERS_PEAK`, `HOPOS_TASKS_PEAK`). Tot
+/// zelf. Elke slag meldt ook wat de executor tekortkwam ([`Losses`]): één
+/// regel per reeks timers zonder plaats, en de hoogste stand van de timers
+/// en van de taken als die de beginmaat passeert of verdubbelt (`HOPOS_TIMERS_PEAK`, `HOPOS_TASKS_PEAK`). Tot
 /// 05-10 was dit een kale `exit` op de slag die de vlag zag: geen
 /// afscheid, en niets dicht (SIGTERM, dan SIGKILL; wij deden alleen KILL).
 pub async fn watch(app: &'static App) {
@@ -406,12 +388,6 @@ pub async fn watch(app: &'static App) {
     let mut losses = Losses::default();
     loop {
         let lost = losses.check(&exec.stats);
-        if lost.dropped != 0 {
-            crate::log!(
-                "applib: {} task(s) dropped, the task table is full HOPOS_TASK_DROPPED",
-                lost.dropped
-            );
-        }
         if let Some(n) = lost.overflows {
             crate::log!(
                 "applib: no room for a timer (heap full or {} timers), it spins without a slot ({n} spins so far) HOPOS_TIMER_OVERFLOW",

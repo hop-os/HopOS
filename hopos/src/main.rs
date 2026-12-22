@@ -727,7 +727,7 @@ async fn tick(exec: &'static Executor) {
     // De slaaptijd van de vorige tik (executor `slept_ns`): de rest van de
     // tik was werk op de OS-core (`busy_ms`).
     let (mut at, mut slept) = (start, 0u64);
-    let (mut refused, mut dropped) = (0u64, 0u64);
+    let mut refused = 0u64;
     loop {
         n += 1;
         let due = start.saturating_add(n.saturating_mul(1_000_000_000));
@@ -772,16 +772,6 @@ async fn tick(exec: &'static Executor) {
                 h.free / 1024
             );
             refused = h.refused;
-        }
-        // Een taak die geen plaats in de tabel van de executor kreeg, is weg
-        // terwijl zijn `spawn` Ok gaf: net zo luid, ook zonder `hopos.tick=1`.
-        let d = s.dropped.load(Relaxed);
-        if d != dropped {
-            println!(
-                "executor: {} task(s) dropped, the task table is full HOPOS_TASK_DROPPED",
-                d.wrapping_sub(dropped)
-            );
-            dropped = d;
         }
         // De eerste drie tikken altijd (de QEMU-toetsen lezen HOPOS_TICK 3),
         // daarna alleen met `hopos.tick=1`: een node op het LAN hoeft zijn

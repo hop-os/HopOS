@@ -1,6 +1,13 @@
 //! Raspberry Pi 5 (BCM2712, 4x Cortex-A76): het BCM2712-eigene. De rest
 //! (boot, kaart, plan, mailbox, GIC-bedrading) is `board_raspi`.
 //!
+//! En de Compute Module 5: dezelfde SoC en dezelfde RP1, dus dezelfde code
+//! als [`Bcm2712<true>`](Bcm2712). Wat de module anders heeft, staat op
+//! drie plekken: de naam ("cm5"), het MDIO-adres van de ethernet-PHY (0 in
+//! plaats van 1), en de voeding van de M.2 achter pcie1, die aan RP1-GPIO28
+//! hangt (nvme.rs). De feature `cm5` kiest alleen welke van de twee
+//! [`Machine`] is; de host-tests toetsen ze allebei.
+//!
 //! Boot zonder UEFI: de EEPROM-bootloader laadt `hop-agent5.img` rauw op
 //! 0x80000 (hij negeert `kernel_address`, en eist `os_check=0`) en levert
 //! ons op EL2 af; PSCI komt van de armstub (TF-A BL31) op EL3 via SMC.
@@ -10,6 +17,9 @@
 //! (gen 2), de RP1 (1de4:0001), zijn BAR's (BAR1 op PCIe 0: de
 //! DMA-loopback-eis), de PHY-reset via RP1-GPIO32, autonegotiatie, de GEM,
 //! en de interrupt: RP1-MSI-X naar de MIP naar GIC-SPI 128+n.
+//!
+//! Opslag: de NVMe op de externe PCIe x1 (pcie1), op dezelfde manier
+//! helemaal van ons (nvme.rs); alleen als de DTB de poort aan zet.
 //!
 //! LET OP de C1-stepping: de BCM2712 C1 heeft een interconnect-deadlock
 //! onder PCIe-inbound-DMA (OLD/docs/v1/archief/bcm2712-c1-erratum.md): een
@@ -30,6 +40,7 @@
 )]
 
 use board::Error;
+use board_raspi::DiskCtx;
 use board_raspi::driver_gicv2::Gic;
 use board_raspi::map::{self, L2, Tables};
 use board_raspi::{NicCtx, Raspi, Soc};
@@ -38,9 +49,12 @@ use cpu::irq::{Line, Trigger};
 use dev::Pa;
 use driver_brcmpcie::{EpBar, InWin, OutWin, Rc};
 use driver_gem::Gem;
+use driver_nvme::{Nvme, pci::Pci};
 use driver_pcie::{self as pcie, Bdf, Config as _};
 use driver_pl011::Pl011;
 
+// De NVMe op pcie1 (nvme.rs): de schijf onder hopfs.
+pub mod nvme;
 // De twee xHCI's in de RP1 (usb.rs): hun hosts alleen met de bouwsteen
 // `usb`, hun halt bij de overname altijd.
 mod usb;
@@ -91,18 +105,58 @@ static UART: Pl011 = unsafe { Pl011::new(UART10) };
 // SAFETY: de GIC-400 van de BCM2712, in dezelfde Device-gigabyte.
 static GIC400: Gic = unsafe { Gic::new(GIC.add(0x1000), GIC.add(0x2000)) };
 
-/// De BCM2712 als SoC.
-pub struct Bcm2712;
+/// De BCM2712 als SoC: op de Pi 5 (`CM5` = false) of op een Compute
+/// Module 5.
+pub struct Bcm2712<const CM5: bool = false>;
 
 /// De Pi 5 als board.
 pub type Rpi5 = Raspi<Bcm2712>;
 
+/// De Compute Module 5 als board.
+pub type Cm5 = Raspi<Bcm2712<true>>;
+
 /// Dit board onder de naam die de kern-binary kiest (`vboard::Machine`).
+#[cfg(not(feature = "cm5"))]
 pub type Machine = Rpi5;
 
-impl Soc for Bcm2712 {
+/// Dit board onder de naam die de kern-binary kiest (`vboard::Machine`):
+/// met de feature `cm5` de Compute Module 5.
+#[cfg(feature = "cm5")]
+pub type Machine = Cm5;
+
+/// Het MDIO-adres van de ethernet-PHY (BCM54213PE) volgens de device tree:
+/// `ethernet-phy@1` op de Pi 5, `ethernet-phy@0` op de CM5.
+#[must_use]
+pub const fn phy_addr(cm5: bool) -> u8 {
+    if cm5 { 0 } else { 1 }
+}
+
+/// Kiest de PHY: die op het adres van de device tree als daar een PHY
+/// antwoordt, anders de eerste die de scan vindt. Geeft ook of het het
+/// verwachte adres was. Waarom niet alleen de scan: een PHY kan óók op
+/// adres 0 (broadcast) antwoorden, en schrijven naar het broadcast-adres is
+/// niet hetzelfde als schrijven naar de PHY (`driver_mdio::scan`).
+fn pick_phy<M: driver_mdio::Mdio + ?Sized>(
+    m: &mut M,
+    want: u8,
+) -> Option<(driver_mdio::Phy, bool)> {
+    let at = |m: &mut M, addr: u8| {
+        let id1 = m.read(addr, driver_mdio::reg::ID1).ok()?;
+        let id2 = m.read(addr, driver_mdio::reg::ID2).ok()?;
+        (id1 != 0 && id1 != 0xFFFF).then_some(driver_mdio::Phy { addr, id1, id2 })
+    };
+    match at(m, want) {
+        Some(p) => Some((p, true)),
+        None => driver_mdio::scan(m).map(|p| (p, false)),
+    }
+}
+
+impl<const CM5: bool> Soc for Bcm2712<CM5> {
     type Nic = Gem;
-    const NAME: &'static str = "rpi5";
+    /// De NVMe op pcie1: het hele device, of de hopfs-partitie van een
+    /// schijf waar de machine van boot (nvme.rs).
+    type Disk = Nvme<Pci>;
+    const NAME: &'static str = if CM5 { "cm5" } else { "rpi5" };
     const SOC: &'static str = "BCM2712";
     const MAC_FALLBACK: u8 = 0x05;
     const VCMAIL: Pa = VCMAIL;
@@ -145,14 +199,18 @@ impl Soc for Bcm2712 {
         })
     }
 
+    fn probe_disk(ctx: &DiskCtx) -> Result<Option<Nvme<Pci>>, Error> {
+        nvme::probe(ctx, CM5)
+    }
+
     fn probe_nic(ctx: &NicCtx) -> Result<Option<Gem>, Error> {
         if board_raspi::device_enabled(GEM_COMPAT) == Some(false) {
             cpu::println!("net: {GEM_COMPAT} disabled in the DTB, no NIC");
             return Ok(None);
         }
-        rp1_quiesce(ctx.now);
-        let rc = rp1_link(ctx.now)?;
-        LINK_OURS.store(true, Relaxed);
+        // De link, als de schijf-probe hem niet al trainde (nvme.rs: met
+        // pcie1 aan komt de RP1 daar eerst op, in dezelfde volgorde).
+        let rc = rp1_up(ctx.now)?;
         // De ethernet-PHY (BCM54213PE) hangt in reset aan RP1-GPIO32
         // (actief laag, DT phy-reset-gpios; gemeten: zonder dit géén PHY op
         // MDIO).
@@ -176,13 +234,21 @@ impl Soc for Bcm2712 {
             )
         };
         nic.mdio_enable();
-        let phy = driver_mdio::scan(&mut nic).ok_or(Error::Nic("rp1: no PHY on MDIO"))?;
+        let (phy, expected) =
+            pick_phy(&mut nic, phy_addr(CM5)).ok_or(Error::Nic("rp1: no PHY on MDIO"))?;
         cpu::println!(
             "net: rp1 up, PHY at {} ({:#06x}:{:#06x}), autonegotiating",
             phy.addr,
             phy.id1,
             phy.id2
         );
+        if !expected {
+            cpu::println!(
+                "net: no PHY at MDIO address {} (the {} device tree), the scan found this one HOPOS_PHY_ADDR",
+                phy_addr(CM5),
+                Self::NAME
+            );
+        }
         // De autonegotiatie start hier, maar de probe wacht er niet op: de
         // link-wacht is van de taak (`netdev::Device::link`, hopos
         // `net::start`), en de GEM zet zijn MAC pas dan op de snelheid.
@@ -199,6 +265,44 @@ impl Soc for Bcm2712 {
         );
         Ok(Some(nic))
     }
+}
+
+/// Is het gedeelde RESCAL-blok in dit kernleven al gekalibreerd? Eén keer,
+/// vóór de eerste bridge (`driver_brcmpcie::rescal`; Linux deelt de reset
+/// tussen de controllers en vuurt hem ook één keer): wie het eerst een RC
+/// opzet doet het, pcie1 voor de schijf als de DTB hem aan zet, anders
+/// pcie2 voor de RP1 zoals altijd.
+static RESCAL_DONE: AtomicBool = AtomicBool::new(false);
+
+/// Het RESCAL-blok voor de volgende bring-up: 0 als het al gedaan is.
+pub(crate) fn rescal_base() -> u64 {
+    if RESCAL_DONE.load(Relaxed) {
+        0
+    } else {
+        PCIE_RESCAL
+    }
+}
+
+/// Noteert de uitkomst van een bring-up die met [`rescal_base`] begon:
+/// alles behalve "RESCAL bevestigde niet" is een gekalibreerd blok.
+pub(crate) fn rescal_seen(up: &Result<(), driver_brcmpcie::Error>) {
+    if !matches!(up, Err(driver_brcmpcie::Error::Rescal)) {
+        RESCAL_DONE.store(true, Relaxed);
+    }
+}
+
+/// De RP1-link van deze kern: de vorige eigenaar stil ([`rp1_quiesce`]) en
+/// dan de bring-up ([`rp1_link`]), één keer. Wie hem als tweede vraagt (de
+/// NIC na de schijf), krijgt een handvat op de link die er al staat. Een
+/// bring-up die faalde, probeert de volgende vrager opnieuw.
+pub(crate) fn rp1_up(now: fn() -> u64) -> Result<Rc, Error> {
+    if LINK_OURS.load(Relaxed) {
+        return Ok(rp1_rc(now));
+    }
+    rp1_quiesce(now);
+    let rc = rp1_link(now)?;
+    LINK_OURS.store(true, Relaxed);
+    Ok(rc)
 }
 
 /// Heeft deze kern de RP1-link zelf getraind? Tot dan is een link die up
@@ -277,6 +381,36 @@ const RP1_ID: u32 = 0x0001_1de4;
 /// (1de4:0001) en zijn BAR's. BAR1 MOET op PCIe 0: RP1's eigen DMA bereikt
 /// zijn peripherals via de loopback door het eerste inbound-window.
 fn rp1_link(now: fn() -> u64) -> Result<Rc, Error> {
+    let rc = rp1_rc(now);
+    // BAR-groottes gemeten met probe6: 16 KB / 4 MB / 64 KB.
+    let bars = [
+        EpBar {
+            off: 0x10,
+            val: 0x100_0000,
+        },
+        EpBar { off: 0x14, val: 0 },
+        EpBar {
+            off: 0x18,
+            val: 0x101_0000,
+        },
+    ];
+    // SAFETY: PCIE_RESCAL is het gedeelde RESCAL-blok (Device-gigabyte 64);
+    // 0 als het in dit kernleven al gekalibreerd is.
+    let up = unsafe { rc.bring_up(rescal_base(), RP1_ID, &bars) };
+    rescal_seen(&up);
+    up.map_err(|e| {
+        cpu::println!("net: {e}");
+        Error::Nic("rp1: PCIe bring-up failed")
+    })?;
+    cpu::println!(
+        "net: pcie2 link up (status {:#x}), RP1 1de4:0001",
+        rc.status()
+    );
+    Ok(rc)
+}
+
+/// Het RC-handvat van de RP1-link met zijn adresplan; zet zelf niets op.
+fn rp1_rc(now: fn() -> u64) -> Rc {
     let inb = [
         // RP1-loopback (BAR1).
         Some(InWin {
@@ -307,7 +441,7 @@ fn rp1_link(now: fn() -> u64) -> Result<Rc, Error> {
     };
     // SAFETY: PCIE2 en de SW_INIT-bank zijn BCM2712-blokken in de
     // Device-gigabyte 64; de windows zijn het adresplan hierboven.
-    let rc = unsafe {
+    unsafe {
         Rc::new(
             driver_brcmpcie::Soc::Bcm2712,
             PCIE2,
@@ -318,43 +452,27 @@ fn rp1_link(now: fn() -> u64) -> Result<Rc, Error> {
             inb,
             now,
         )
-    };
-    // BAR-groottes gemeten met probe6: 16 KB / 4 MB / 64 KB.
-    let bars = [
-        EpBar {
-            off: 0x10,
-            val: 0x100_0000,
-        },
-        EpBar { off: 0x14, val: 0 },
-        EpBar {
-            off: 0x18,
-            val: 0x101_0000,
-        },
-    ];
-    // SAFETY: PCIE_RESCAL is het gedeelde RESCAL-blok (Device-gigabyte 64).
-    unsafe { rc.bring_up(PCIE_RESCAL, RP1_ID, &bars) }.map_err(|e| {
-        cpu::println!("net: {e}");
-        Error::Nic("rp1: PCIe bring-up failed")
-    })?;
-    cpu::println!(
-        "net: pcie2 link up (status {:#x}), RP1 1de4:0001",
-        rc.status()
-    );
-    Ok(rc)
+    }
 }
 
 /// Zet RP1-GPIO `pin` als software-output (funcsel 5 = sys_rio) op het
 /// gegeven niveau: eerst het niveau, dán output-enable, geen glitch. Alleen
 /// bij een getrainde link met BAR1 op PCIe 0.
-fn rp1_gpio_out(pin: u32, high: bool) {
+pub(crate) fn rp1_gpio_out(pin: u32, high: bool) {
+    rp1_gpio_out_at(RP1, pin, high);
+}
+
+/// [`rp1_gpio_out`] op een RP1 waarvan het peripheral-venster op `rp1`
+/// begint (een host-test geeft er RAM voor).
+fn rp1_gpio_out_at(rp1: u64, pin: u32, high: bool) {
     let (bank, off) = match pin {
         34.. => (2, pin - 34),
         28.. => (1, pin - 28),
         _ => (0, pin),
     };
-    let io = Pa(RP1 + 0xd_0000 + bank * 0x4000);
-    let rio = Pa(RP1 + 0xe_0000 + bank * 0x4000);
-    let pads = Pa(RP1 + 0xf_0000 + bank * 0x4000);
+    let io = Pa(rp1 + 0xd_0000 + bank * 0x4000);
+    let rio = Pa(rp1 + 0xe_0000 + bank * 0x4000);
+    let pads = Pa(rp1 + 0xf_0000 + bank * 0x4000);
     let o = u64::from(off);
     // Pad: output-disable (bit 7) eraf, de rest laten staan.
     let pad = pads.add(4 + o * 4);
@@ -499,22 +617,30 @@ mod arch {
     //! De vaste tabellen van de Pi 5, als data in het image.
     //!
     //! - niveau 1: gigabyte 0 via een eigen niveau-2-tabel; 64 en 65 (de
-    //!   SoC-peripherals op 0x10_0000_0000: PCIe, MIP, GIC, UART, mailbox)
-    //!   en 124 (het RP1-venster op 0x1f_0000_0000) als Device-blokken; de
-    //!   rest leeg tot `discover` er DRAM bij zet;
-    //! - gigabyte 0: als de Pi 4 (`board_raspi::map`), op het bufferstuk
-    //!   van de GEM na: zijn framebuffers (`driver_gem::BUF_OFF`, 0x1420_0000
-    //!   tot 0x1460_0000) zijn Normal-WB en XN, de driver veegt ze; de
-    //!   descriptors eronder en de rest van de DMA-regio blijven NC.
-    use board_raspi::map::{DMA, MB2, NET_DMA};
+    //!   SoC-peripherals op 0x10_0000_0000: PCIe, MIP, GIC, UART, mailbox),
+    //!   110 (het begin van het 32-bit-venster van pcie1 op
+    //!   0x1b_8000_0000: de BAR's van de NVMe) en 124 (het RP1-venster op
+    //!   0x1f_0000_0000) als Device-blokken; de rest leeg tot `discover` er
+    //!   DRAM bij zet;
+    //! - gigabyte 0: als de Pi 4 (`board_raspi::map`), op twee stukken van
+    //!   de DMA-regio na die Normal-WB en XN zijn omdat hun driver ze zelf
+    //!   veegt: de framebuffers van de GEM (`driver_gem::BUF_OFF`,
+    //!   0x1420_0000 tot 0x1460_0000) en het datablok van de NVMe
+    //!   (`driver_nvme::DATA_OFF` in het schijf-stuk, 0x14E0_0000 tot
+    //!   0x1500_0000). De descriptors, de queues en de rest blijven NC.
+    use board_raspi::map::{BLK_DMA, DMA, MB2, NET_DMA};
     use dev::Pa;
 
     /// De NC-blokken van de DMA-regio vóór het bufferstuk van de GEM.
     pub(super) const NC_LO: u64 = (NET_DMA.base + driver_gem::BUF_OFF - DMA.base) / MB2;
     /// Het bufferstuk van de GEM, Normal-WB.
     pub(super) const BUF_BLOCKS: u64 = driver_gem::BUF_BLOCK / MB2;
-    /// De NC-blokken erna: de rest van de NIC-helft, mailbox en USB.
-    pub(super) const NC_HI: u64 = DMA.size / MB2 - NC_LO - BUF_BLOCKS;
+    /// De NC-blokken erna: de rest van de NIC-helft, mailbox, USB en de
+    /// queues van de NVMe.
+    pub(super) const NC_MID: u64 =
+        (BLK_DMA.base + driver_nvme::DATA_OFF - DMA.base) / MB2 - NC_LO - BUF_BLOCKS;
+    /// Het datablok van de NVMe, Normal-WB.
+    pub(super) const DISK_BLOCKS: u64 = driver_nvme::DATA_SIZE / MB2;
 
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     core::arch::global_asm!(
@@ -527,7 +653,9 @@ __boot_ttbr0:
     .fill 63, 8, 0
     .quad {d64}
     .quad {d65}
-    .fill 58, 8, 0
+    .fill 44, 8, 0
+    .quad {d110}
+    .fill 13, 8, 0
     .quad {d124}
     .fill 387, 8, 0
 
@@ -551,8 +679,12 @@ __pi_l2_gb0:
     .quad {wb_xn} + (blk * 0x200000)
     .set blk, blk + 1
     .endr
-    .rept {nc_hi}
+    .rept {nc_mid}
     .quad {nc} + (blk * 0x200000)
+    .set blk, blk + 1
+    .endr
+    .rept {disk_blocks}
+    .quad {wb_xn} + (blk * 0x200000)
     .set blk, blk + 1
     .endr
     .fill 344, 8, 0
@@ -563,9 +695,11 @@ __pi_l2_gb0:
         wb_xn = const cpu::boot::block(0, cpu::boot::ATTR_NORMAL) | cpu::boot::xn(false),
         nc_lo = const NC_LO,
         buf_blocks = const BUF_BLOCKS,
-        nc_hi = const NC_HI,
+        nc_mid = const NC_MID,
+        disk_blocks = const DISK_BLOCKS,
         d64 = const cpu::boot::block(64 << 30, cpu::boot::ATTR_DEVICE),
         d65 = const cpu::boot::block(65 << 30, cpu::boot::ATTR_DEVICE),
+        d110 = const cpu::boot::block(110 << 30, cpu::boot::ATTR_DEVICE),
         d124 = const cpu::boot::block(124 << 30, cpu::boot::ATTR_DEVICE),
     );
 
@@ -580,13 +714,25 @@ __pi_l2_gb0:
         assert!(driver_gem::BUF_OFF.is_multiple_of(MB2));
         assert!(driver_gem::BUF_BLOCK.is_multiple_of(MB2));
         assert!(driver_gem::BUF_OFF + driver_gem::BUF_BLOCK <= NET_DMA.size);
-        assert!(NET_DMA.base >= DMA.base && NC_LO + BUF_BLOCKS + NC_HI == 8);
+        assert!(NET_DMA.base >= DMA.base);
+        // Het schijf-stuk: precies wat de NVMe-driver vraagt, het datablok
+        // als laatste hele blokken van de regio.
+        assert!(BLK_DMA.size == driver_nvme::DMA_NEED);
+        assert!(driver_nvme::DATA_OFF.is_multiple_of(MB2));
+        assert!(
+            BLK_DMA.base + driver_nvme::DATA_OFF + driver_nvme::DATA_SIZE == DMA.base + DMA.size
+        );
+        assert!(NC_LO + BUF_BLOCKS + NC_MID + DISK_BLOCKS == DMA.size / MB2);
         assert!(FIXED_END == 168 * MB2);
         assert!(super::PCIE2.0 >> 30 == 64 && super::MIP.0 >> 30 == 64);
         assert!(super::UART10.0 >> 30 == 65 && super::GIC.0 >> 30 == 65);
         assert!(super::VCMAIL.0 >> 30 == 65);
         assert!(super::RNG200.0 >> 30 == 65 && super::PM.0 >> 30 == 65);
         assert!(super::RP1 >> 30 == 124);
+        // pcie1: de RC en MIP1 bij de andere peripherals, zijn venster in
+        // een eigen gigabyte die er helemaal in past.
+        assert!(super::nvme::PCIE1.0 >> 30 == 64 && super::nvme::MIP1.0 >> 30 == 64);
+        assert!(super::nvme::MEM_CPU == 110 << 30 && super::nvme::MEM_SIZE == 1 << 30);
     };
 
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
@@ -615,7 +761,20 @@ mod tests {
     /// van de DMA-regio (NC).
     #[test]
     fn the_gem_buffers_are_blocks_161_and_162() {
-        assert_eq!((arch::NC_LO, arch::BUF_BLOCKS, arch::NC_HI), (1, 2, 5));
+        assert_eq!(
+            (
+                arch::NC_LO,
+                arch::BUF_BLOCKS,
+                arch::NC_MID,
+                arch::DISK_BLOCKS
+            ),
+            (1, 2, 4, 1)
+        );
+        // Blok 166 draagt de queues van de NVMe (NC), 167 zijn datablok.
+        assert_eq!(
+            (board_raspi::map::BLK_DMA.base + driver_nvme::DATA_OFF) / board_raspi::map::MB2,
+            128 + 32 + arch::NC_LO + arch::BUF_BLOCKS + arch::NC_MID
+        );
         assert_eq!(
             (board_raspi::map::NET_DMA.base + driver_gem::BUF_OFF) / board_raspi::map::MB2,
             128 + 32 + arch::NC_LO
@@ -632,7 +791,7 @@ mod tests {
     #[test]
     fn the_board_has_a_name_and_the_nic_line_is_mip_vector_6() {
         assert_eq!(<Rpi5 as Board>::NAME, "rpi5");
-        assert!(Bcm2712::tables().is_none());
+        assert!(<Bcm2712>::tables().is_none());
         assert_eq!(32 + MIP_FIRST_SPI + RP1_INT_ETH, 166);
         // De NIC-lijn is een flank: een MSI via de MIP (30-09).
         assert_eq!(mip_line(RP1_INT_ETH), (Line(166), Trigger::Edge));
@@ -640,24 +799,222 @@ mod tests {
     }
 }
 
-/// Het blok van dit board in zijn image (image/cfg/rpi5.cfg) zegt wat de
-/// code doet zonder die regels: de sharegroup van Hop en de klasse van zijn
-/// core. Zo lopen config en standaard niet uiteen.
+/// De Compute Module 5: dezelfde SoC met zijn eigen naam en PHY-adres, de
+/// RP1-GPIO van zijn M.2-voeding, en zijn geheugenkaart uit een 4 GB-DTB.
+#[cfg(test)]
+mod cm5 {
+    use super::*;
+    use board::Board;
+    use board_raspi::map::{FIXED_END, GB, MB2};
+    use driver_mdio::{Mdio, Phy};
+
+    #[test]
+    fn the_cm5_is_the_same_soc_under_its_own_name() {
+        assert_eq!(<Cm5 as Board>::NAME, "cm5");
+        assert_eq!(<Rpi5 as Board>::NAME, "rpi5");
+        assert_eq!(<Bcm2712<true> as Soc>::SOC, "BCM2712");
+        assert_eq!(<Bcm2712<true> as Soc>::mpidr(3), 0x300);
+        assert_eq!((phy_addr(false), phy_addr(true)), (1, 0));
+        // De feature kiest alleen welke van de twee de binary neemt.
+        let want = if cfg!(feature = "cm5") { "cm5" } else { "rpi5" };
+        assert_eq!(<Machine as Board>::NAME, want);
+    }
+
+    /// De device trees zeggen het adres van de PHY zelf: `ethernet-phy@1`
+    /// op de Pi 5, `ethernet-phy@0` op de CM5 (beide varianten).
+    #[test]
+    fn the_phy_address_is_the_device_trees() {
+        let has = |dtb: &[u8], s: &str| dtb.windows(s.len()).any(|w| w == s.as_bytes());
+        let pi5: &[u8] = include_bytes!("../../../image/firmware/rpi5/bcm2712-rpi-5-b.dtb");
+        assert!(has(pi5, "ethernet-phy@1\0") && !has(pi5, "ethernet-phy@0\0"));
+        for cm5 in [
+            &include_bytes!("../../../image/firmware/cm5/bcm2712-rpi-cm5-cm5io.dtb")[..],
+            include_bytes!("../../../image/firmware/cm5/bcm2712-rpi-cm5l-cm5io.dtb"),
+        ] {
+            assert!(has(cm5, "ethernet-phy@0\0") && !has(cm5, "ethernet-phy@1\0"));
+        }
+    }
+
+    /// Een MDIO-bus met PHY's op vaste adressen: elk adres zijn id.
+    struct Bus(&'static [(u8, u16)]);
+
+    impl Mdio for Bus {
+        fn read(&mut self, phy: u8, reg: u8) -> driver_mdio::Result<u16> {
+            let id = self.0.iter().find(|p| p.0 == phy).map(|p| p.1);
+            Ok(match (id, reg) {
+                (Some(id), driver_mdio::reg::ID1) => id,
+                (Some(_), driver_mdio::reg::ID2) => 0xa2b5,
+                _ => 0xFFFF,
+            })
+        }
+        fn write(&mut self, _phy: u8, _reg: u8, _val: u16) -> driver_mdio::Result {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_phy_at_the_device_tree_address_wins_over_the_scan() {
+        let phy = |addr| Phy {
+            addr,
+            id1: 0x600d,
+            id2: 0xa2b5,
+        };
+        // De CM5: de PHY op 0. De Pi 5: op 1.
+        assert_eq!(pick_phy(&mut Bus(&[(0, 0x600d)]), 0), Some((phy(0), true)));
+        assert_eq!(pick_phy(&mut Bus(&[(1, 0x600d)]), 1), Some((phy(1), true)));
+        // Een PHY die ook op het broadcast-adres antwoordt: het adres van
+        // de device tree, niet het eerste van de scan.
+        let both = &[(0, 0x600d), (1, 0x600d)];
+        assert_eq!(pick_phy(&mut Bus(both), 1), Some((phy(1), true)));
+        // Staat hij ergens anders, dan vindt de scan hem en zegt de boot
+        // het; een lege bus is geen PHY.
+        assert_eq!(pick_phy(&mut Bus(&[(1, 0x600d)]), 0), Some((phy(1), false)));
+        assert_eq!(pick_phy(&mut Bus(&[]), 0), None);
+        assert_eq!(pick_phy(&mut Bus(&[(0, 0)]), 0), None);
+    }
+
+    /// Een CM5 Lite van 4 GB: de DTB van de kaart met `/memory` zoals de
+    /// bootloader hem op 4 GB invult (twee banken: tot 0x3fc0_0000, en van
+    /// 1 GB tot 4 GB; de vorm van de Pi 5, de getallen niet op ijzer
+    /// gelezen), de staging van `config.txt` en pcie1 aan. De kaart, de
+    /// pool en de staging zoals `discover` ze rekent.
+    #[test]
+    fn a_4gb_cm5_lite_maps_its_two_banks_and_keeps_the_pool_clear() {
+        let dtb: &[u8] = include_bytes!("../testdata/cm5l-4gb.dtb");
+        let f = fw::fdt::Fdt::new(dtb).unwrap();
+        assert_eq!(
+            f.root_string("model"),
+            Some("Raspberry Pi Compute Module 5 Lite")
+        );
+        assert_eq!(f.mem_total(), Some(4 * GB - 0x40_0000));
+        assert_eq!(f.cpu_count(), Ok(4));
+        assert_eq!(f.enabled_at(nvme::PCIE_COMPAT, nvme::PCIE1.0), Some(true));
+        let mut regs = f.mem_regions().unwrap();
+        let n = abi::layout::coalesce(regs.as_mut_slice()).unwrap();
+        regs.truncate(n);
+        assert_eq!(
+            regs.as_slice(),
+            [
+                abi::Region::new(0, 0x3fc0_0000),
+                abi::Region::new(GB, 3 * GB)
+            ]
+        );
+        // De tabellen van de Pi 5: alleen gigabyte 0 heeft een eigen tabel.
+        let t = Tables {
+            l1: Pa(0x1000),
+            l2: [
+                Some(L2 {
+                    gb: 0,
+                    table: Pa(0x10_0000),
+                    fixed: abi::Region::new(0, FIXED_END),
+                }),
+                None,
+            ],
+        };
+        let mut l1 = Vec::new();
+        let mut gb0 = 0;
+        let mapped = map::plan_ram(
+            regs.as_slice(),
+            &t,
+            |pa| pa | 1,
+            |pa, d| {
+                if pa.0 < 0x2000 {
+                    l1.push(((pa.0 - 0x1000) / 8, d));
+                } else {
+                    gb0 += 1;
+                }
+            },
+        );
+        // Gigabyte 0 in blokken van 2 MB boven het vaste deel, tot de bank
+        // ophoudt; gigabyte 1 tot en met 3 heel; niets op of boven 4 GB, en
+        // niets op de Device-gigabytes (64, 65, 110, 124).
+        assert_eq!(gb0, (0x3fc0_0000 - FIXED_END) / MB2);
+        assert_eq!(l1, [(1, GB | 1), (2, (2 * GB) | 1), (3, (3 * GB) | 1)]);
+        assert_eq!(
+            mapped.as_slice(),
+            [
+                abi::Region::new(FIXED_END, 0x3fc0_0000 - FIXED_END),
+                abi::Region::new(GB, 3 * GB)
+            ]
+        );
+        // De staging van config.txt ligt in het laadvenster.
+        let (start, end) = f.initrd().unwrap();
+        let (start, len) = board_raspi::slots::check_stage(start, end).unwrap();
+        assert_eq!((start, len), (map::STAGE_PA, 0x40_0000));
+        // De pool: wat gemapt is, zonder het vaste deel, de DTB, de staging
+        // en wat de firmware voor zich houdt. Ruim 3,6 GB, alles onder 4 GB.
+        let reserve = f.mem_reserve();
+        let holes = map::holes(
+            reserve.as_slice(),
+            abi::Region::new(map::DTB_PA, dtb.len() as u64),
+            abi::Region::new(start, len),
+        );
+        let pool = abi::layout::carve_pool(mapped.as_slice(), holes.as_slice(), MB2).unwrap();
+        let total: u64 = pool.iter().map(|r| r.size).sum();
+        assert!((3 * GB + 0x2000_0000..=4 * GB - FIXED_END).contains(&total));
+        for r in pool.iter() {
+            assert!(r.base >= FIXED_END && r.base + r.size <= 4 * GB, "{r:?}");
+            assert!(reserve.iter().all(|h| !r.overlaps(*h)));
+        }
+    }
+
+    /// De voeding van de M.2: RP1-GPIO28 is bank 1, bit 0. Eerst niveau en
+    /// output-enable in de RIO, dan pas de pad en de funcsel; een pin die
+    /// zo al staat, wordt herkend.
+    #[test]
+    fn pcie_pwr_en_is_rp1_gpio28_raised_without_letting_go() {
+        let mut ram = vec![0u64; 0x10_0000 / 8];
+        let rp1 = ram.as_mut_ptr() as usize as u64 - 0xd_0000;
+        let io = Pa(rp1 + 0xd_4000);
+        let rio = Pa(rp1 + 0xe_4000);
+        let pad = Pa(rp1 + 0xf_4000 + 4);
+        dev::write32(pad, 0x96); // output-disable gezet, de rest eigen bits
+        assert!(!nvme::rp1_gpio_is_high_at(rp1, nvme::PCIE_PWR_EN));
+        nvme::rp1_gpio_raise_at(rp1, nvme::PCIE_PWR_EN);
+        // De SET-aliassen van de RIO: OUT en OE, bit 0.
+        assert_eq!(dev::read32(rio.add(0x2000)), 1);
+        assert_eq!(dev::read32(rio.add(0x2004)), 1);
+        assert_eq!(dev::read32(io.add(4)), 5, "funcsel sys_rio");
+        assert_eq!(dev::read32(pad), 0x16, "only output-disable cleared");
+        // Bank 0 en bank 2 zijn niet aangeraakt.
+        assert_eq!(dev::read32(Pa(rp1 + 0xe_0000 + 0x2000)), 0);
+        assert_eq!(dev::read32(Pa(rp1 + 0xe_8000 + 0x2000)), 0);
+        // Zoals de bootloader hem achterlaat: funcsel 5, OUT en OE gezet.
+        dev::write32(rio, 1);
+        assert!(!nvme::rp1_gpio_is_high_at(rp1, nvme::PCIE_PWR_EN), "no OE");
+        dev::write32(rio.add(4), 1);
+        assert!(nvme::rp1_gpio_is_high_at(rp1, nvme::PCIE_PWR_EN));
+        dev::write32(io.add(4), 0x1f);
+        assert!(
+            !nvme::rp1_gpio_is_high_at(rp1, nvme::PCIE_PWR_EN),
+            "not rio"
+        );
+        // De PHY-reset van de NIC (GPIO32) is bit 4 van dezelfde bank.
+        rp1_gpio_out_at(rp1, 32, true);
+        assert_eq!(dev::read32(rio.add(0x2000)), 1 << 4);
+    }
+}
+
+/// Het blok van dit board in zijn image (image/cfg/rpi5.cfg, en cm5.cfg
+/// voor de Compute Module) zegt wat de code doet zonder die regels: de
+/// sharegroup van Hop en de klasse van zijn core. Zo lopen config en
+/// standaard niet uiteen.
 #[cfg(test)]
 mod cfg_block {
     use board::Board;
 
-    #[test]
-    fn the_board_block_says_what_the_code_does() {
-        let t = include_str!("../../../image/cfg/rpi5.cfg");
-        assert_eq!(
-            fw::bootcfg::get(t, "hopos.hop.sharegroup"),
-            <crate::Machine as Board>::HOP_GROUP
-        );
-        let class = <crate::Machine as Board>::HOP_CORE_CLASS.map(|c| format!("{c}"));
+    fn says<B: Board>(t: &str) {
+        assert_eq!(fw::bootcfg::get(t, "hopos.hop.sharegroup"), B::HOP_GROUP);
+        let class = B::HOP_CORE_CLASS.map(|c| format!("{c}"));
         assert_eq!(
             fw::bootcfg::get(t, "hopos.hop.coreclass"),
             class.as_deref().unwrap_or("")
         );
+    }
+
+    #[test]
+    fn the_board_block_says_what_the_code_does() {
+        says::<crate::Rpi5>(include_str!("../../../image/cfg/rpi5.cfg"));
+        says::<crate::Cm5>(include_str!("../../../image/cfg/cm5.cfg"));
     }
 }

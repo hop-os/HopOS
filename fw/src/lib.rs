@@ -30,4 +30,5 @@ pub mod bootcfg;
 mod bytes;
 pub mod fdt;
 pub mod gpt;
+pub mod mbr;
 pub mod xnuboot;

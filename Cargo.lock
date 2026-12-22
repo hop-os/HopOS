@@ -203,6 +203,7 @@ name = "board-raspi"
 version = "3.3.4"
 dependencies = [
  "abi",
+ "blkdev",
  "board",
  "bounded",
  "cpu",
@@ -276,6 +277,7 @@ dependencies = [
  "driver-gem",
  "driver-gicv2",
  "driver-mdio",
+ "driver-nvme",
  "driver-pcie",
  "driver-pl011",
  "fw",
@@ -774,6 +776,9 @@ version = "3.3.4"
 [[package]]
 name = "mkcard"
 version = "3.3.4"
+dependencies = [
+ "fw",
+]
 
 [[package]]
 name = "net"

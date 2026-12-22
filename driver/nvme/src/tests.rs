@@ -72,7 +72,15 @@ pub(crate) struct Ctl {
     /// Het transport: zo vaak bijgehouden, en of het omviel.
     pub(crate) services: u32,
     pub(crate) crashed: bool,
+    /// Wat de driver bij elk adres voor de controller optelt (het
+    /// inbound-window van een RC): de controller rekent terug.
+    pub(crate) bus_off: u64,
     now: u64,
+}
+
+/// Het CPU-adres bij een busadres dat de controller kreeg.
+fn cpu_of(c: &Ctl, bus: u64) -> Pa {
+    Pa(bus.wrapping_sub(c.bus_off))
 }
 
 thread_local! {
@@ -110,8 +118,8 @@ fn tick(c: &mut Ctl) {
     if rdy && csts & CSTS_RDY == 0 {
         // Bij het aanzetten komen de admin-queues.
         c.q[0] = Some(FakeQ {
-            sq: Pa(lo_hi(r.add(c.qshift + 0x28))),
-            cq: Pa(lo_hi(r.add(c.qshift + 0x30))),
+            sq: cpu_of(c, lo_hi(r.add(c.qshift + 0x28))),
+            cq: cpu_of(c, lo_hi(r.add(c.qshift + 0x30))),
             seen: 0,
             tail: 0,
             phase: true,
@@ -144,14 +152,15 @@ fn tick(c: &mut Ctl) {
     }
 }
 
-/// De pagina's van een opdracht uit zijn PRP's.
-fn pages(prp1: u64, prp2: u64, len: u64) -> Vec<u64> {
+/// De pagina's van een opdracht uit zijn PRP's, als CPU-adressen.
+fn pages(c: &Ctl, prp1: u64, prp2: u64, len: u64) -> Vec<Pa> {
     let n = len.div_ceil(PAGE);
-    let mut v = vec![prp1];
+    let mut v = vec![cpu_of(c, prp1)];
     if n == 2 {
-        v.push(prp2);
+        v.push(cpu_of(c, prp2));
     } else if n > 2 {
-        v.extend((0..n - 1).map(|i| dev::read64(Pa(prp2 + i * 8))));
+        let list = cpu_of(c, prp2);
+        v.extend((0..n - 1).map(|i| cpu_of(c, dev::read64(list.add(i * 8)))));
     }
     v
 }
@@ -203,7 +212,7 @@ pub(crate) fn release(cid: u16) {
 }
 
 fn admin(c: &mut Ctl, e: &Exec) -> u16 {
-    let buf = Pa(e.prp1);
+    let buf = cpu_of(c, e.prp1);
     match e.opc {
         ADM_IDENTIFY if e.at == 1 => {
             dev::clear(buf, 4096);
@@ -243,11 +252,11 @@ fn io(c: &mut Ctl, e: &Exec) -> u16 {
         return 0x80; // LBA out of range
     }
     let (mut off, mut left) = ((e.at * bs) as usize, u64::from(e.nlb) * bs);
-    for p in pages(e.prp1, e.prp2, left) {
+    for p in pages(c, e.prp1, e.prp2, left) {
         let n = left.min(PAGE) as usize;
         match e.opc {
-            IO_READ => dev::copy_in(Pa(p), &c.disk[off..off + n]),
-            IO_WRITE => dev::copy_out(&mut c.disk[off..off + n], Pa(p)),
+            IO_READ => dev::copy_in(p, &c.disk[off..off + n]),
+            IO_WRITE => dev::copy_out(&mut c.disk[off..off + n], p),
             _ => return 1,
         }
         off += n;

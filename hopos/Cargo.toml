@@ -24,6 +24,10 @@ board-qemuvirt = ["dep:board-qemuvirt"]
 # kaart-image van; `link-raspi.ld` in plaats van `link.ld` (build.rs).
 board-rpi4 = ["dep:board-rpi4"]
 board-rpi5 = ["dep:board-rpi5"]
+# De Compute Module 5: hetzelfde board met de feature `cm5` (de naam, het
+# PHY-adres, de voeding van de M.2; board/rpi5/src/lib.rs). image/cm5.sh
+# bouwt er het NVMe-image van (docs/boards-pi.md "De CM5").
+board-cm5 = ["board-rpi5", "board-rpi5/cm5"]
 # De Radxa Zero 3E (board/rk3566): image/radxa-zero3.sh bouwt er een
 # kaart-image van; `link-rk3566.ld` in plaats van `link.ld` (build.rs).
 board-rk3566 = ["dep:board-rk3566"]

@@ -14,5 +14,9 @@ bench = false
 # Geen afhankelijkheden: std is genoeg (handboek §8).
 [dependencies]
 
+# De toets van `-hopfs` leest het image met de lezer van de kern.
+[dev-dependencies]
+fw = { path = "../../fw" }
+
 [lints]
 workspace = true

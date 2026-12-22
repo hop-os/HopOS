@@ -46,9 +46,9 @@ mod vcfb;
 mod tests;
 
 use abi::Region as AbiRegion;
-use board::{Board, CoreClass, Dispatched, Error, NoDisk, Plan, Region};
+use board::{Board, CoreClass, Dispatched, Error, Plan, Region};
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use dev::Pa;
 use driver_gicv2::Gic;
 use driver_pl011::Pl011;
@@ -82,10 +82,22 @@ pub struct NicCtx {
     pub now: fn() -> u64,
 }
 
-/// Wat een SoC levert: de adressen, de nummering, de NIC en de tabellen.
+/// Het schijf-contract van een SoC: wat het board-crate meekrijgt.
+pub struct DiskCtx {
+    /// Het schijf-stuk van de DMA-regio ([`map::BLK_DMA`]).
+    pub dma: AbiRegion,
+    /// Monotone nanoseconden.
+    pub now: fn() -> u64,
+}
+
+/// Wat een SoC levert: de adressen, de nummering, de NIC, de schijf en de
+/// tabellen.
 pub trait Soc: 'static {
     /// De NIC van deze SoC.
     type Nic: netdev::Device;
+    /// De schijf van deze SoC ([`board::NoDisk`] zonder blokdriver: de
+    /// Pi 4).
+    type Disk: blkdev::Disk;
     /// De boardnaam voor de bootlog ("rpi4").
     const NAME: &'static str;
     /// De SoC ("BCM2711").
@@ -117,6 +129,13 @@ pub trait Soc: 'static {
     fn tables() -> Option<map::Tables>;
     /// Vindt en initialiseert de NIC. `Ok(None)` = geen NIC.
     fn probe_nic(ctx: &NicCtx) -> Result<Option<Self::Nic>, Error>;
+    /// Vindt en initialiseert de schijf, met zijn lijn (de interrupts staan
+    /// al; de lijn meldt de SoC met [`set_disk_line`]). `Ok(None)` = geen
+    /// schijf, en dat is de standaard.
+    fn probe_disk(ctx: &DiskCtx) -> Result<Option<Self::Disk>, Error> {
+        let _ = ctx;
+        Ok(None)
+    }
     /// De USB-hostcontrollers, met hun PCIe-link en firmware-handshake
     /// gedaan (usb.rs). Alleen met de bouwsteen `usb`; standaard geen.
     #[cfg(feature = "usb")]
@@ -135,6 +154,12 @@ static CORES: AtomicUsize = AtomicUsize::new(0);
 /// Leeft er een NIC uit `probe_nic`? Gezet na een gelukte probe (één per
 /// boot).
 static NIC_CLAIMED: AtomicBool = AtomicBool::new(false);
+/// Leeft er een schijf uit `probe_disk`? Gezet na een gelukte probe (één
+/// per boot).
+static DISK_CLAIMED: AtomicBool = AtomicBool::new(false);
+/// De GIC-lijn van de schijf, 0 = geen: de dispatch telt hem als `other`,
+/// niet als NIC (zoals de LPI van de schijf op een UEFI-board).
+static DISK_LINE: AtomicU32 = AtomicU32::new(0);
 /// De mailbox: één eigenaar, de executor van core 0.
 static MBOX: LocalCell<Option<Mbox>> = LocalCell::cell(None);
 /// Het MAC-adres dat `discover` koos.
@@ -161,6 +186,31 @@ pub fn fdt() -> Option<Fdt<'static>> {
 #[must_use]
 pub fn device_enabled(compatible: &str) -> Option<bool> {
     fdt()?.enabled(compatible)
+}
+
+/// Staat het device met deze `compatible` en dit registeradres aan in de
+/// DTB ([`Fdt::enabled_at`])? Voor een blok waarvan de SoC er meer heeft
+/// (de PCIe-controllers van de BCM2712).
+#[must_use]
+pub fn device_enabled_at(compatible: &str, base: u64) -> Option<bool> {
+    fdt()?.enabled_at(compatible, base)
+}
+
+/// Meldt de GIC-lijn van de schijf: de tik telt hem onder `other=`.
+pub fn set_disk_line(l: cpu::irq::Line) {
+    DISK_LINE.store(l.0, Relaxed);
+}
+
+/// Draait de dispatch tot `bell` gaat (de microseconden tot dan) of `ns`
+/// verstreken is: de zelftest van een lijn in een probe, vóór de executor
+/// (zoals `board_uefi::irq::bell_within`).
+pub fn bell_within<S: Soc>(bell: &Signal, ns: u64) -> Option<u64> {
+    let t0 = cpu::idle::now();
+    let rang = dev::poll_until(cpu::idle::now, ns, || {
+        let _ = Raspi::<S>::new().dispatch_interrupts();
+        bell.take()
+    });
+    rang.then(|| cpu::idle::now().saturating_sub(t0) / 1_000)
 }
 
 /// De Pi als board, geparametriseerd met zijn SoC.
@@ -362,8 +412,8 @@ impl<S: Soc> board::ClockKnob for Raspi<S> {
 impl<S: Soc> Board for Raspi<S> {
     type Nic = S::Nic;
     type Sleeper = cpu::idle::ArmSleeper;
-    /// Geen: de Pi's hebben nog geen blokdriver.
-    type Disk = NoDisk;
+    /// Die van de SoC: de NVMe op pcie1 van de Pi 5, geen op de Pi 4.
+    type Disk = S::Disk;
 
     const NAME: &'static str = S::NAME;
     const DTB_IN_X0: bool = true;
@@ -496,10 +546,17 @@ impl<S: Soc> Board for Raspi<S> {
         let pass = cpu::irq::global().dispatch();
         // De vector liet I dicht; de ronde is klaar, dus weer open.
         cpu::irq::unmask();
-        // De kicks van deze ronde zijn geen NIC-werk.
+        // De kicks van deze ronde zijn geen NIC-werk, en de lijn van de
+        // schijf ook niet.
         let kicks = cpu::el2::OS_STATS.kicks.load(Relaxed).wrapping_sub(k0);
         let kicks = u32::try_from(kicks).unwrap_or(u32::MAX);
-        let other = u32::from(pass.disabled.is_some()).saturating_add(kicks);
+        let disk = match DISK_LINE.load(Relaxed) {
+            0 => 0,
+            l => pass.claims(cpu::irq::Line(l)),
+        };
+        let other = u32::from(pass.disabled.is_some())
+            .saturating_add(kicks)
+            .saturating_add(disk);
         Dispatched {
             timer: 0,
             nic: pass.claimed.saturating_sub(other),
@@ -534,11 +591,22 @@ impl<S: Soc> Board for Raspi<S> {
         r
     }
 
-    /// De schijf. Een Pi heeft in deze kern geen blokapparaat (de Pi 5-NVMe
-    /// via pcie1 heeft nog geen driver), dus altijd `Ok(None)`: de
-    /// bestandscalls weigeren dan luid.
-    fn probe_disk(&self) -> Result<Option<NoDisk>, Error> {
-        Ok(None)
+    /// De schijf van de SoC: de NVMe op pcie1 van de Pi 5
+    /// (`board_rpi5::nvme`). De Pi 4 heeft geen blokapparaat, dus daar
+    /// altijd `Ok(None)`: de bestandscalls weigeren dan luid.
+    fn probe_disk(&self) -> Result<Option<Self::Disk>, Error> {
+        if DISK_CLAIMED.load(Relaxed) {
+            return Err(Error::Twice("probe_disk"));
+        }
+        let ctx = DiskCtx {
+            dma: map::BLK_DMA,
+            now: cpu::idle::now,
+        };
+        let r = S::probe_disk(&ctx);
+        if matches!(r, Ok(Some(_))) {
+            DISK_CLAIMED.store(true, Relaxed);
+        }
+        r
     }
 
     /// De fysieke index van de core waar dit draait.

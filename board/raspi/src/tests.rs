@@ -163,6 +163,7 @@ fn the_board_plan_matches_the_map() {
     struct Fake;
     impl Soc for Fake {
         type Nic = NoNic;
+        type Disk = board::NoDisk;
         const NAME: &'static str = "fake";
         const SOC: &'static str = "none";
         const MAC_FALLBACK: u8 = 9;

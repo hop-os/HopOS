@@ -22,6 +22,10 @@
 #
 #   hopos-rpi4-<smaak>.img.gz      image/rpi4.sh, Hop in de initramfs
 #   hopos-rpi5-<smaak>.img.gz      image/rpi5.sh
+#   hopos-cm5-<smaak>-nvme.img.gz  image/cm5.sh: geen kaart maar het
+#                                  NVMe-image van de Compute Module 5 (de
+#                                  bootpartitie plus de hopfs-partitie tot
+#                                  het einde van de schijf)
 #   hopos-radxa-<smaak>.img.gz     image/radxa-zero3.sh
 #   hopos-o6n-<smaak>.img.gz       image/uefi-run.sh plus tools/mkcard: de
 #   hopos-altra-<smaak>.img.gz     ESP als stick (EFI/BOOT/BOOTAA64.EFI,
@@ -157,6 +161,11 @@ pi() {
 	card "target/hopos-$1.img" "hopos-$1-$4.img"
 	flip "$1" "$4" "$2" ""
 }
+cm5() {
+	GUI=$1 CFG="$2" APP="$HOP_ELF" sh image/cm5.sh
+	card target/hopos-cm5-nvme.img "hopos-cm5-$3-nvme.img"
+	flip cm5 "$3" "$1" ""
+}
 radxa() {
 	GUI=$1 CFG="$2" APP="$HOP_ELF" sh image/radxa-zero3.sh
 	card target/radxa-zero3/hopos-radxa-zero3.img "hopos-radxa-$3.img"
@@ -220,6 +229,7 @@ for FLAVOR in headless headfull; do
 	for b in rpi4 rpi5; do
 		job "$b-$FLAVOR" pi "$b" "$G" "$DIR/image/cfg/$FLAVOR.cfg $DIR/image/cfg/$b.cfg" "$FLAVOR"
 	done
+	job "cm5-$FLAVOR" cm5 "$G" "$DIR/image/cfg/$FLAVOR.cfg $DIR/image/cfg/cm5.cfg" "$FLAVOR"
 	job "radxa-$FLAVOR" radxa "$G" "$DIR/image/cfg/$FLAVOR.cfg $DIR/image/cfg/radxa.cfg" "$FLAVOR"
 	for b in o6n altra; do
 		job "$b-$FLAVOR" uefi "$b" "$G" "$DIR/image/cfg/$FLAVOR.cfg $DIR/image/cfg/$b.cfg" "$FLAVOR"
@@ -277,6 +287,7 @@ and the tail of its MAC (\`rpi4-4c54\`).
 | --- | --- | --- |
 | Raspberry Pi 4 | \`hopos-rpi4-headless.img.gz\` | \`hopos-rpi4-headfull.img.gz\` |
 | Raspberry Pi 5 | \`hopos-rpi5-headless.img.gz\` | \`hopos-rpi5-headfull.img.gz\` |
+| Raspberry Pi Compute Module 5 (NVMe image) | \`hopos-cm5-headless-nvme.img.gz\` | \`hopos-cm5-headfull-nvme.img.gz\` |
 | Radxa Zero 3E | \`hopos-radxa-headless.img.gz\` | \`hopos-radxa-headfull.img.gz\` |
 | Radxa Orion O6N (USB stick) | \`hopos-o6n-headless.img.gz\` | \`hopos-o6n-headfull.img.gz\` (media) |
 | Ampere Altra (USB stick) | \`hopos-altra-headless.img.gz\` | \`hopos-altra-headfull.img.gz\` |

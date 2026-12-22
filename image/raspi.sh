@@ -2,7 +2,9 @@
 # Bouw de SD-kaart van HopOS v3 voor een Raspberry Pi (board/rpi4 of
 # board/rpi5, samen board/raspi): de kern, config.txt, cmdline.txt en het
 # image van Hop, en als de firmware er ligt het complete, dd-bare
-# kaart-image. image/rpi4.sh en image/rpi5.sh roepen dit aan.
+# kaart-image. image/rpi4.sh, image/rpi5.sh en image/cm5.sh roepen dit aan.
+# De Compute Module 5 (cm5) is het Pi 5-board met de feature `cm5` en zijn
+# eigen DTB's, en zijn image is een NVMe-image (HOPFS hieronder).
 #
 #   image/rpi4.sh                    Hop als bewoner (standaard); zo ook rpi5
 #   APP=/pad/naar/elf image/rpi4.sh  een kant-en-klare Hop (de kern plaatst
@@ -29,6 +31,17 @@
 #   EXTRA="hopos.node=..." image/... meer tokens in cmdline.txt; een
 #                                    sleutel die ook in het venster staat,
 #                                    neemt het venster
+#   HOPFS=rest image/rpi5.sh         een NVMe-image: het bootmedium is ook
+#   HOPFS=4096 image/rpi5.sh         de schijf van hopfs. De MBR krijgt
+#                                    achter de bootpartitie een tweede entry
+#                                    (type 0xDA) die het stuk van hopfs
+#                                    merkt: tot het einde van de schijf
+#                                    (rest) of zoveel MB. De kern leest hem
+#                                    (fw::mbr) en schrijft nooit onder zijn
+#                                    start. Uitvoer: target/hopos-<pi>-nvme.img.
+#                                    Op de cm5 is rest de standaard (HOPFS=
+#                                    leeg voor een gewone kaart); de Pi 4
+#                                    heeft geen NVMe
 #
 # Het boot-recept is dat van de Go-generatie (image/rpi4-agent.sh en
 # image/rpi5-agent.sh op tag v2.2.8). De Pi 4: de firmware laadt
@@ -43,7 +56,8 @@
 # (board/raspi/src/map.rs: het laadvenster).
 #
 # Uitvoer: target/sd-<pi>/ (de losse bestanden, voor een bestaande
-# FAT-kaart) en target/hopos-<pi>.img (MBR + FAT16, dd-baar).
+# FAT-kaart) en target/hopos-<pi>.img (MBR + FAT16, dd-baar), of met HOPFS
+# target/hopos-<pi>-nvme.img.
 set -e
 
 B="$1"
@@ -52,7 +66,17 @@ DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET=aarch64-unknown-none-softfloat
 FW="${FW:-$DIR/image/firmware/$B}"
 OUT="$DIR/target/sd-$B"
-CARD="$DIR/target/hopos-$B.img"
+# De CM5 boot van zijn NVMe (een Lite op een carrier zonder kaartslot heeft
+# niets anders): daar is het NVMe-image de standaard.
+if [ "$B" = cm5 ]; then
+	HOPFS="${HOPFS-rest}"
+fi
+HOPFS="${HOPFS:-}"
+CARD="$DIR/target/hopos-$B${HOPFS:+-nvme}.img"
+if [ -n "$HOPFS" ] && [ "$B" = rpi4 ]; then
+	echo "raspi: HOPFS is voor de NVMe van de Pi 5 en de CM5; de Pi 4 heeft er geen" >&2
+	exit 64
+fi
 # Per Pi: de naam van de kern, de firmware op de kaart, en de regels van
 # config.txt vóór en na uart_2ndstage.
 case "$B" in
@@ -66,9 +90,15 @@ enable_uart=1"
 	POST="# Houd de PL011 bij GPIO14/15 (anders claimt Bluetooth hem).
 dtoverlay=disable-bt"
 	;;
-rpi5)
+rpi5 | cm5)
 	KIMG=hop-agent5.img
 	FILES="bcm2712-rpi-5-b.dtb overlays/bcm2712d0.dtbo"
+	# De CM5: de bootloader kiest de DTB zelf op de module (met of zonder
+	# eMMC), dus beide liggen erop. Ze zijn van de D0-stepping: geen
+	# overlay.
+	if [ "$B" = cm5 ]; then
+		FILES="bcm2712-rpi-cm5-cm5io.dtb bcm2712-rpi-cm5l-cm5io.dtb"
+	fi
 	PRE="os_check=0
 device_tree_address=0x0f000000"
 	POST="# De stil-vloer van het klokbeleid (board/raspi/src/clock.rs vraagt het
@@ -79,12 +109,23 @@ arm_freq_min=800
 # Thermische cap voor fanloos bedrijf (arm_freq is het max; arm_freq_max
 # bestaat niet, gemeten 11-07). 2400 MHz liep zonder fan binnen minuten naar
 # 84 C; het klokbeleid volgt dit maximum vanzelf.
-arm_freq=1500"
+arm_freq=1500
+# De externe PCIe x1 (pcie1) aan in de DTB: de kern raakt die poort alleen
+# aan als zijn node aan staat (board/rpi5/src/nvme.rs), en neemt een NVMe
+# die erachter hangt HEEL als opslag (hopfs, docs/boards-pi.md). Zonder
+# schijf kost het de boot 300 ms en één regel; haal deze regel weg om de
+# poort met rust te laten.
+dtparam=pciex1"
 	;;
 *)
-	echo "raspi: rpi4 of rpi5, niet '$B' (image/rpi4.sh, image/rpi5.sh)" >&2
+	echo "raspi: rpi4, rpi5 of cm5, niet '$B' (image/rpi4.sh, image/rpi5.sh, image/cm5.sh)" >&2
 	exit 64
 	;;
+esac
+
+case "$B" in
+cm5) NAME="Compute Module 5" ;;
+*) NAME="${B#rpi}" ;;
 esac
 
 cd "$DIR"
@@ -109,7 +150,7 @@ if [ -n "$IMAGE" ]; then
 fi
 
 cat >"$OUT/config.txt" <<EOF
-# HopOS v3 - Raspberry Pi ${B#rpi} (image/$B.sh, docs/boards-pi.md)
+# HopOS v3 - Raspberry Pi $NAME (image/$B.sh, docs/boards-pi.md)
 arm_64bit=1
 kernel=$KIMG
 $PRE
@@ -151,6 +192,11 @@ if [ -n "$MISSING" ]; then
 	echo "$B: NO card image, missing in $FW:$MISSING (see image/firmware/$B/LEESMIJ.txt)" >&2
 else
 	[ -f "$OUT/hop.elf" ] && set -- "$@" "$OUT/hop.elf"
-	cargo run -q -p mkcard -- -o "$CARD" -size 64 -start 8192 -label bootfs -vollabel -verify "$@" >&2
+	# shellcheck disable=SC2086 # leeg of twee woorden
+	cargo run -q -p mkcard -- -o "$CARD" -size 64 -start 8192 -label bootfs -vollabel -verify \
+		${HOPFS:+-hopfs $HOPFS} "$@" >&2
 	echo "$B: $CARD (dd: diskutil unmountDisk /dev/diskN && sudo dd if=$CARD of=/dev/rdiskN bs=4m)" >&2
+	if [ -n "$HOPFS" ]; then
+		echo "$B: NVMe-image: de schijf boot hiervan en hopfs woont in zijn partitie erachter ($HOPFS); docs/boards-pi.md" >&2
+	fi
 fi

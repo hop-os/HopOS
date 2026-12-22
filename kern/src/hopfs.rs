@@ -39,6 +39,15 @@ pub const MAX_NODES: usize = 1 << 20;
 /// Begrenst de fragmentatie-metadata, niet de bestandslengte.
 pub const MAX_INDEX_EXTENTS: usize = 1 << 18;
 const META_MAGIC: &[u8; 8] = b"HOPFSv01";
+// De kop waaraan `fw::mbr` een schijf herkent die heel van hopfs is (blok 0
+// is dan een metablok, geen partitietabel): dezelfde bytes.
+const _: () = {
+    let mut i = 0;
+    while i < META_MAGIC.len() {
+        assert!(META_MAGIC[i] == fw::mbr::HOPFS_MAGIC[i]);
+        i += 1;
+    }
+};
 const META_VERSION: u32 = 1;
 /// 64 MiB per plek: ruim voor ongeveer een miljoen kleine bestanden.
 const MAX_SLOT_BLOCKS: u32 = 16384;

@@ -426,7 +426,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                 usable_last,
             } => write!(
                 f,
-                "window {first}+{blocks} outside the usable GPT range {usable_first}..{usable_last}"
+                "window {first}+{blocks} outside the usable range {usable_first}..{usable_last}"
             ),
         }
     }
@@ -572,7 +572,8 @@ impl Inflight {
 }
 
 /// Het deel van de schijf dat het blokcontract ziet, in blokken: bij PCI
-/// het hele device, bij de ANS het venster na macOS.
+/// het hele device (of de hopfs-partitie van een schijf waar de machine
+/// ook van boot, `pci::Nvme::set_window`), bij de ANS het venster na macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Window {
     first: u64,
@@ -588,6 +589,10 @@ pub struct Nvme<T: Transport> {
     x: T,
     base: Pa,
     dma: Pa,
+    /// Wat de controller bij een CPU-adres van de DMA-regio optelt: 0 waar
+    /// de bus de CPU-adressen ziet, anders de verschuiving van het
+    /// inbound-window van zijn root-complex (de Pi 5).
+    bus_off: u64,
     now: fn() -> u64,
     timeout_ns: u64,
     dstrd: u32,
@@ -643,6 +648,7 @@ impl<T: Transport> Nvme<T> {
             x,
             base,
             dma,
+            bus_off: 0,
             now,
             timeout_ns: COMMAND_TIMEOUT_NS,
             dstrd: 0,
@@ -683,6 +689,12 @@ impl<T: Transport> Nvme<T> {
 
     fn data(&self) -> Pa {
         self.dma.add(DATA_OFF)
+    }
+
+    /// Het adres van `pa` (in de DMA-regio) zoals de controller het ziet:
+    /// wat in een queue-register, een PRP of een PRP-lijst komt te staan.
+    fn bus(&self, pa: Pa) -> u64 {
+        pa.0.wrapping_add(self.bus_off)
     }
 
     fn doorbell(&self, id: u16, cq: bool) -> Pa {
@@ -746,8 +758,8 @@ impl<T: Transport> Nvme<T> {
         let qr: &Regs = unsafe { dev::regs(self.base.add(self.x.queue_shift())) };
         let q = u32::from(Q_ENTRIES - 1);
         qr.aqa.write((q << 16) | q);
-        write_lo_hi(&qr.asq, self.admin.sq.0);
-        write_lo_hi(&qr.acq, self.admin.cq.0);
+        write_lo_hi(&qr.asq, self.bus(self.admin.sq));
+        write_lo_hi(&qr.acq, self.bus(self.admin.cq));
         dev::mb();
         r.cc.write(cc);
         self.wait_ready(true)?;
@@ -755,7 +767,7 @@ impl<T: Transport> Nvme<T> {
         let buf = self.data();
         self.admin(Cmd {
             opc: ADM_IDENTIFY,
-            prp1: buf.0,
+            prp1: self.bus(buf),
             cdw10: 1,
             ..Cmd::default()
         })?;
@@ -777,7 +789,7 @@ impl<T: Transport> Nvme<T> {
         self.admin(Cmd {
             opc: ADM_IDENTIFY,
             nsid: NSID,
-            prp1: buf.0,
+            prp1: self.bus(buf),
             ..Cmd::default()
         })?;
         dev::pull(buf, PAGE as usize);
@@ -804,14 +816,14 @@ impl<T: Transport> Nvme<T> {
         let id = u32::from(self.io.id);
         self.admin(Cmd {
             opc: ADM_CREATE_CQ,
-            prp1: self.io.cq.0,
+            prp1: self.bus(self.io.cq),
             cdw10: q | id,
             cdw11: Q_PC | CQ_IEN, // IV 0
             ..Cmd::default()
         })?;
         self.admin(Cmd {
             opc: ADM_CREATE_SQ,
-            prp1: self.io.sq.0,
+            prp1: self.bus(self.io.sq),
             cdw10: q | id,
             cdw11: (id << 16) | Q_PC, // CQID
             ..Cmd::default()
@@ -1107,12 +1119,13 @@ impl<T: Transport> Nvme<T> {
         }
     }
 
-    /// Het adres van pagina `k` van ticket `i`.
+    /// Het adres van pagina `k` van ticket `i`, zoals de controller het
+    /// ziet.
     fn page_of(&self, i: usize, k: usize) -> u64 {
         self.pages
             .get(i)
             .and_then(|l| l.get(k))
-            .map_or(0, |&p| self.page(p).0)
+            .map_or(0, |&p| self.bus(self.page(p)))
     }
 
     /// De PRP-lijst van ticket `i`: op plek `k` het adres van zijn pagina
@@ -1137,7 +1150,7 @@ impl<T: Transport> Nvme<T> {
             0 => (0, 0),
             1 => (self.page_of(i, k), 0),
             2 => (self.page_of(i, k), self.page_of(i, k + 1)),
-            _ => (self.page_of(i, k), list.0 + k as u64 * 8),
+            _ => (self.page_of(i, k), self.bus(list.add(k as u64 * 8))),
         }
     }
 
@@ -1554,7 +1567,8 @@ impl<T: Transport> Nvme<T> {
 }
 
 /// Het blokcontract van `blkdev` over het venster: LBA's van 512 bytes,
-/// LBA 0 is het eerste blok van het venster (bij PCI: van de namespace).
+/// LBA 0 is het eerste blok van het venster (bij PCI: van de namespace,
+/// tenzij het board een venster zette).
 /// Bij blokken van 4 KB moet een verzoek op een blok beginnen en eindigen;
 /// hopfs schrijft in blokken van 4 KB vanaf LBA 0, dus dat doet hij altijd.
 /// Een verzoek dat dat niet doet, of buiten het venster valt, is

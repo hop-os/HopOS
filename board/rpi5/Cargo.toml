@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Raspberry Pi 5 (BCM2712, 4x Cortex-A76): debug-PL011, GIC-400, PCIe naar de RP1, de GEM, de vaste tabellen."
+description = "Raspberry Pi 5 (BCM2712, 4x Cortex-A76): debug-PL011, GIC-400, PCIe naar de RP1, de GEM, de NVMe op pcie1, de vaste tabellen."
 
 [dependencies]
 dev = { path = "../../dev" }
@@ -20,17 +20,22 @@ driver-gem = { path = "../../driver/nic/gem" }
 driver-mdio = { path = "../../driver/nic/mdio" }
 driver-brcmpcie = { path = "../../driver/brcmpcie" }
 driver-pcie = { path = "../../driver/pcie" }
+# De schijf op pcie1 (nvme.rs).
+driver-nvme = { path = "../../driver/nvme" }
+# De partitietabel van een schijf waar de machine ook van boot (`fw::mbr`).
+fw = { path = "../../fw" }
 
 [lints]
 workspace = true
 
 [features]
 default = []
+# De Compute Module 5 als `Machine` (naam, PHY-adres, de voeding van de M.2):
+# hopos `board-cm5`. Zonder is `Machine` de Pi 5; beide typen bestaan altijd.
+cm5 = []
 # De VideoCore-framebuffer (board-raspi, vcfb.rs).
 gui = ["board-raspi/gui"]
 # De twee xHCI's van de RP1 als USB-hosts (usb.rs): de bouwsteen van gui
 # en media.
 usb = ["board-raspi/usb"]
 
-[dev-dependencies]
-fw = { path = "../../fw" }

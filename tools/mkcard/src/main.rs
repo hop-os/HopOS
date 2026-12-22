@@ -14,7 +14,10 @@
 //!
 //! De port van de Go-mkcard (`image/mkcard/main.go` op tag v2.2.8), met
 //! dezelfde opdrachtregel en byte voor byte hetzelfde image
-//! (`tests/go.rs`). Twee verschillen: `-cfgwindow` is weg (het raw
+//! (`tests/go.rs`). Drie verschillen: `-hopfs rest|MB` is nieuw (een tweede
+//! MBR-entry van type 0xDA achter de bootpartitie die het stuk van hopfs
+//! merkt, voor een schijf waar de machine van boot én hopfs op woont: de
+//! NVMe van een CM5; de kern leest hem met `fw::mbr`), `-cfgwindow` is weg (het raw
 //! patchbare venster van Go's `image/hopcfg` zit in v3 in de kern zelf:
 //! `board/src/cfgwin.rs`, gevuld door `image/hopcfg.py`),
 //! en een leeg bestand krijgt startcluster 0 zoals de FAT-spec zegt.
@@ -42,7 +45,7 @@ use std::process::ExitCode;
 
 /// De hulptekst.
 const USAGE: &str = "usage: mkcard [-o img] [-size MB] [-start LBA] [-label name] [-vollabel] \
-[-verify] [-raw path@offset]... file[=name]...";
+[-verify] [-hopfs rest|MB] [-raw path@offset]... file[=name]...";
 
 /// De opties, met de standaarden van Go.
 #[derive(Clone, Debug)]
@@ -102,6 +105,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             start: 1,
             label: "boot".to_owned(),
             vol_entry: false,
+            hopfs: None,
         },
         raws: Vec::new(),
         files: Vec::new(),
@@ -148,6 +152,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "size" => o.card.size_mb = number(v)?,
             "start" => o.card.start = number(v)?,
             "label" => o.card.label = v.to_owned(),
+            "hopfs" => {
+                o.card.hopfs = Some(match v {
+                    "rest" => fat::Hopfs::Rest,
+                    mb => fat::Hopfs::Mb(number(mb)?),
+                });
+            }
             "raw" => {
                 let (path, off) = v
                     .rsplit_once('@')
@@ -240,8 +250,20 @@ fn main() -> ExitCode {
     }
     match run(&o) {
         Ok(len) => {
+            let hopfs = match fat::hopfs_entry(&o.card, (len >> 9) - o.card.start) {
+                Ok(Some((first, fat::HOPFS_REST))) => {
+                    format!(", hopfs partition (type 0xda) from LBA {first} to the end of the disk")
+                }
+                Ok(Some((first, secs))) => {
+                    format!(
+                        ", hopfs partition (type 0xda) of {} MB at LBA {first}",
+                        secs >> 11
+                    )
+                }
+                _ => String::new(),
+            };
             println!(
-                "mkcard: {} ({} MB total, partition {} MB at LBA {}), {} file(s){}",
+                "mkcard: {} ({} MB total, partition {} MB at LBA {}{hopfs}), {} file(s){}",
                 o.out,
                 len >> 20,
                 o.card.size_mb,

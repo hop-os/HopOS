@@ -101,6 +101,8 @@ pub type Machine = Rpi4;
 
 impl Soc for Bcm2711 {
     type Nic = Genet;
+    /// Geen: de Pi 4 heeft geen blokdriver.
+    type Disk = board::NoDisk;
     const NAME: &'static str = "rpi4";
     const SOC: &'static str = "BCM2711";
     const MAC_FALLBACK: u8 = 0x04;

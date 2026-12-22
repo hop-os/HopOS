@@ -58,7 +58,7 @@ kern A opnieuw uit; de peer (de slirp van QEMU) had het oude tupel nog
 open en antwoordde de nieuwe SYN met een RST, en Hop kwam niet meer terug
 (01-11, twee van drie runs).
 
-**Wat meegaat en wat achterblijft** (Derek, 22-12: "kunnen we niet gewoon
+**Wat meegaat en wat blijft** (Derek, 22-12: "kunnen we niet gewoon
 die app niet meenemen?"). Geen enkel slot houdt de flip tegen:
 
 | Slot op het moment van de vangst | Wat ermee gebeurt |

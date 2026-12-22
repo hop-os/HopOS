@@ -52,7 +52,7 @@
 use crate::cage::{Cage, Console, Cores, PortError, Power, Status, Timer};
 use crate::cageheap::{CageHeap, Chunk, Lend};
 use crate::grants::{Grants, NoGrants};
-use crate::kernflip::{MAX_FLIP_JOB, MAX_FLIP_MOUNTS, MAX_FLIP_PATH, MAX_FLIP_PORTS};
+use crate::kernflip::MAX_FLIP_JOB;
 use crate::partmem::{Owned, Partition, PartitionPool, Stopped};
 use crate::pool::{GroupName, Placement, Places};
 use crate::{Core, Error, GRAIN, Region, Result, Slot, SlotVec};
@@ -1571,7 +1571,8 @@ impl<'s, C: Cage, K: Cores, T: Timer, L: Console, G: Grants> Lifecycle<'s, C, K,
 
     /// Beschrijft elke levende bewoner voor de flip, en weigert als er iets
     /// bij zit dat niet over te dragen is (een lopende stream, een dode
-    /// context). Weigeren is de veilige kant: de flip gaat niet door.
+    /// context). De maten en het eigendomsbeeld toetst de kern die landt
+    /// (`kernflip` bij het lezen van het blob, [`validate_adoption`]).
     pub fn snapshot(&self) -> Result<Vec<SlotState>> {
         let mut out = Vec::new();
         for (slot, region) in self.parts.owners() {
@@ -1601,23 +1602,8 @@ impl<'s, C: Cage, K: Cores, T: Timer, L: Console, G: Grants> Lifecycle<'s, C, K,
                     try_push(&mut st.group_cores, c.get())?;
                 }
             }
-            if st.ports.len() > MAX_FLIP_PORTS
-                || st.job.len() > MAX_FLIP_JOB
-                || st.share_group.len() > MAX_FLIP_JOB
-                || st.mounts.len() > MAX_FLIP_MOUNTS
-                || st
-                    .mounts
-                    .iter()
-                    .any(|m| m.local.len() > MAX_FLIP_PATH || m.shared.len() > MAX_FLIP_PATH)
-            {
-                return Err(Error::TooLarge {
-                    len: st.job.len().max(st.ports.len()),
-                    max: MAX_FLIP_JOB,
-                });
-            }
             try_push(&mut out, st)?;
         }
-        validate_adoption(&out, &self.cores, &self.places, &self.parts)?;
         Ok(out)
     }
 
@@ -1746,7 +1732,10 @@ impl<'s, C: Cage, K: Cores, T: Timer, L: Console, G: Grants> Lifecycle<'s, C, K,
     }
 }
 
-/// Toetst het complete eigendomsbeeld, vóór de sprong én vóór het herstel.
+/// Toetst het complete eigendomsbeeld, één keer: in de kern die landt, vóór
+/// het herstel ([`Lifecycle::adopt`]). Tot 22-12 deed de vertrekkende kern
+/// het ook, maar dat is na de 202 (docs/flip.md): een fout is daar dezelfde
+/// `fatal` als hier.
 /// Er zijn weinig kooien: paarsgewijze toetsen houden dit boot-pad simpel.
 pub fn validate_adoption(
     states: &[SlotState],

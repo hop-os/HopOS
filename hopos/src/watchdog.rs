@@ -32,7 +32,9 @@
 //! buiten het subnet van de lease), net als elk antwoord van de kern aan
 //! een app. Een dode router kost dan een reset, en zolang hij dood blijft
 //! elke guard ([`kern::watchdog::GUARD_SECS`]) nog een: luid, en de node
-//! komt vanzelf terug zodra het net er weer is.
+//! komt vanzelf terug zodra het net er weer is. Dat is de bedoeling: het is
+//! de enige bewaking van een vastgelopen NIC. Geef 10.100.0.0/16 dus geen
+//! eigen route (docs/besluiten.md, "Het netwerk", 22-12).
 //!
 //! Er is geen knop om hem uit te zetten (O2 van 01-11): de post-mortem
 //! staat in de console-ring, die een reset overleeft (`nc NODE 5555`).

@@ -91,6 +91,30 @@ koppen; de labels (R1, O3, F4, K2, N4, ...) zijn dezelfde.
   (`HOPOS_DHCP_RETRY`). Een NAK of een ander adres is een reset.
 - Het plafond van een node zit bewust bij de OS-core
   ([apps.md](apps.md)).
+- **Een node zonder netwerk reset, en dat is de bedoeling** (Derek, 22-12;
+  was S13 onder "Open"). De self-dial van de watchdog blijft binnen de node,
+  maar hij loopt via het MAC-adres van de LAN-gateway, en dat vraagt de stack
+  steeds opnieuw op over de NIC (de antwoorden van de kern aan apps lopen
+  ook zo). Komt er geen antwoord meer, dan slaagt de
+  self-dial na ongeveer twee minuten niet meer en reset de node.
+  - **Het is de enige bewaking van een vastgelopen NIC.** De self-dial zelf
+    ziet de NIC niet. Van binnen is een vaste NIC niet te onderscheiden van
+    een dode router: in beide gevallen antwoordt niemand. Een reset herstelt
+    de NIC, en bij een dode router was de node toch al onbereikbaar van
+    buiten.
+  - **Een node die niemand bereikt, draait geen apps door.** De reset sluit
+    ze. Zonder DHCP komt Hop niet op en starten er geen apps; de guard (O1)
+    reset elke 120 s, tot er een lease is. Een image over https wacht ook op
+    de tijd (SNTP). Is het net terug, dan start alles vanzelf.
+  - **Een andere node kan het overnemen.** Wat een lease in S3 heeft
+    (EasyFlor), kan die zonder net niet verlengen; hij loopt af, en dan pas
+    schrijft een ander. Twee schrijvers tegelijk kan dus niet.
+  - **Geen vaste route voor 10.100.0.0/16**, en geen aparte controle van de
+    NIC erbij. Die route haalt deze bewaking weg, en dan is er weer een
+    nieuwe nodig.
+  - Deelt de router geen DHCP uit maar een andere server wel, dan komen Hop
+    en de apps na elke reset kort op, tot de guard (uit de code gelezen, niet
+    getest).
 
 ## Opslag (01-11, 07-11; was §13.6, §15.4)
 
@@ -139,9 +163,6 @@ Polls die nog weg moeten: description.md §4.11. Verder:
   (`applib/src/rt.rs`, `HOPOS_APP_STOP_FORCED`; S15).
 - **Twee wegen naar een sleutel:** `Board::boot_param` naast
   `NodeCfg::one` (S4).
-- **De antwoorden van de kern aan apps lopen via de ARP van de
-  LAN-gateway** (10.100.0.x valt buiten het subnet van de lease), de canary
-  van de watchdog ook (S13).
 - **Een slotgrens die over is:** de system-API heeft een vaste pool van 13
   werkers (`SYSTEM_WORKERS`, uit `APP_SLOTS` = 9 in `hopos/src/net.rs`),
   terwijl er geen maximum aantal slots meer is.

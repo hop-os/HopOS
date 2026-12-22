@@ -58,15 +58,37 @@ kern A opnieuw uit; de peer (de slirp van QEMU) had het oude tupel nog
 open en antwoordde de nieuwe SYN met een RST, en Hop kwam niet meer terug
 (01-11, twee van drie runs).
 
+**Wat meegaat en wat achterblijft** (Derek, 22-12: "kunnen we niet gewoon
+die app niet meenemen?"). Geen enkel slot houdt de flip tegen:
+
+| Slot op het moment van de vangst | Wat ermee gebeurt |
+| --- | --- |
+| De app draait of slaapt | gaat mee en merkt niets |
+| Het image laadt nog | blijft achter (`HOPOS_FLIP_LEFT`). Er draaide niets in, dus zijn nummer, partitie en cores zijn bij kern B vrij, en de volgende start wist de partitie |
+| De app is dood, Hop ruimde hem nog niet op | gaat mee, dood. Hop ziet bij kern B zijn exitcode of fout en stopt hem daar, zoals altijd; pas die stop bevestigt dat al zijn cores stil zijn. Een app die tijdens de sprong doodgaat, loopt dezelfde weg |
+| Een stop loopt | de stop gaat voor: de lifecycle doet één verzoek tegelijk, en de vangst wacht erop |
+| Een start of stop staat nog in de rij | gebeurt niet: na de vangst neemt de lifecycle niets meer aan. Hop vraagt het kern B |
+
+Hop houdt zijn boekhouding. Voor het slot dat achterbleef, krijgt hij op zijn
+volgende brok een gewone fout, en dat is een mislukte start: zijn timer
+probeert hem opnieuw. **Komt er geen volgende brok, dan ziet Hop het pas als
+zijn download een stilte-grens heeft.** De flip breekt de verbinding van die
+download (de conntrack gaat niet mee), en wie alleen leest, hoort daar niets
+van. Hop 3.2.1 heeft die grens niet: zijn download hangt dan, en elke start
+erachter ook, tot een `POST /restart` van Hop. Dit alles geldt voor een flip
+vanaf een kern met deze regel. Kern 3.3.4 en ouder als kern A resetten de node
+nog na de 202 als een slot laadt of net omviel.
+
 **Na de 202 is er geen weg terug (docs/besluiten.md).** Een vangst die faalt (hopfs
-bevriest niet binnen 2 s, `snapshot` weigert, bijvoorbeeld bij een lopende
-stroom, het blob past niet), of een landing die een stuk niet terugkrijgt
+bevriest niet binnen 2 s, of het blob past niet), of een landing die een stuk niet terugkrijgt
 (het blob, de cage, een bewoner, de NIC): `HOPOS_FATAL`. Dat is de
 `fatal()` van het fundament, `cpu::fatal!`: één regel, de core parkeert,
 de pets stoppen en de watchdog reset; wat de kern als laatste zei, staat
 in de zwarte doos (hieronder). Wat vooraf te toetsen is, toetst de haak:
 de som, de bundel, de switch-code, de maat, de staging en de indeling van
-de sprong (`Jump::check`).
+de sprong (`Jump::check`). Wat het blob per slot kan dragen, toetst de start
+al (`START_SLOT`): poorten, volumes en hun paden, de groep en de jobnaam. Het
+hele blob is 256 KiB; een gewoon slot kost er een paar honderd bytes van.
 
 **riscv64 flipt niet** (`flip::FLIPS`, de haak weigert vóór de 202: `no
 flip on riscv64`). De switch-code draait daar uit het kern-image; kern B

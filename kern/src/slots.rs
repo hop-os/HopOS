@@ -901,13 +901,21 @@ impl<'s, C: Cage, K: Cores, T: Timer, L: Console, G: Grants> Lifecycle<'s, C, K,
         }
     }
 
-    /// De lus van de actor: verzoek lezen, afhandelen, antwoorden.
+    /// De lus van de actor: verzoek lezen, afhandelen, antwoorden. Na de
+    /// vangst voor de flip neemt hij niets meer aan: een start of een stop
+    /// die nog in de rij stond, zou het hok veranderen nadat het beschreven
+    /// is. Zijn vrager verliest met de sprong zijn verbinding en vraagt het
+    /// de nieuwe kern.
     pub async fn run<const N: usize>(&mut self, inbox: &Mailbox<Envelope<'_>, N>) {
         loop {
             let env = inbox.recv().await;
+            let last = matches!(env.req, Request::Snapshot);
             let r = self.handle(env.req).await;
             if let Some(reply) = env.reply {
                 reply.val.put(r);
+            }
+            if last {
+                core::future::pending::<()>().await;
             }
         }
     }
@@ -1569,19 +1577,27 @@ impl<'s, C: Cage, K: Cores, T: Timer, L: Console, G: Grants> Lifecycle<'s, C, K,
         self.cage.clear_smp_request(slot);
     }
 
-    /// Beschrijft elke levende bewoner voor de flip, en weigert als er iets
-    /// bij zit dat niet over te dragen is (een lopende stream, een dode
-    /// context). De maten en het eigendomsbeeld toetst de kern die landt
-    /// (`kernflip` bij het lezen van het blob, [`validate_adoption`]).
+    /// Beschrijft elke bewoner voor de flip (docs/flip.md, "Wat meegaat en
+    /// wat blijft"). Een slot waarvan het image nog laadt, blijft achter: er
+    /// draaide niets in, dus voor de nieuwe kern zijn zijn partitie en cores
+    /// vrij, en Hop krijgt op zijn volgende brok een fout. Een app die al dood
+    /// is, gaat wel mee, zoals een app die tijdens de sprong doodgaat: Hop
+    /// ziet zijn einde bij de nieuwe kern en stopt hem daar, en pas die stop
+    /// bevestigt dat zijn cores stil zijn. De maten en het eigendomsbeeld
+    /// toetst de kern die landt (`kernflip` bij het lezen van het blob,
+    /// [`validate_adoption`]).
     pub fn snapshot(&self) -> Result<Vec<SlotState>> {
         let mut out = Vec::new();
         for (slot, region) in self.parts.owners() {
-            let r = self.resident(slot);
-            let live = matches!(r.map(|r| &r.held), Some(Held::Running(_)));
-            if !live || !self.cage.live(slot) {
-                return Err(Error::NotLive { slot: slot.get() });
-            }
-            let Some(r) = r else { continue };
+            let Some(r) = self
+                .resident(slot)
+                .filter(|r| matches!(r.held, Held::Running(_)))
+            else {
+                self.log.log(format_args!(
+                    "slot {slot}: its image is still loading, the flip leaves it behind HOPOS_FLIP_LEFT"
+                ));
+                continue;
+            };
             let (cage_block, vmid) = self.cage.carry(slot);
             let mut st = SlotState {
                 slot: slot.get(),
@@ -2026,9 +2042,6 @@ pub(crate) mod tests {
                 Obey::Revoke => self.revoked[i],
                 Obey::Never => false,
             }
-        }
-        fn live(&self, _: Slot) -> bool {
-            true
         }
         fn revoke(&mut self, slot: Slot) {
             self.calls.set(self.calls.get() + 1);
@@ -2946,6 +2959,44 @@ pub(crate) mod tests {
         let g = block_on(b.claim(join)).unwrap();
         assert_eq!(b.places.placement_of(s(5)).unwrap().0.get(), 2);
         block_on(b.arm(g, 0)).unwrap();
+    }
+
+    /// Een slot waarvan het image nog laadt, blijft achter: de flip gaat
+    /// door, en de nieuwe kern deelt zijn nummer, partitie en cores uit.
+    /// Na de vangst neemt de actor niets meer aan: de start die nog in de
+    /// rij stond, draait nooit.
+    #[test]
+    fn a_loading_slot_is_left_behind_and_nothing_starts_after_the_snapshot() {
+        let (svc, con) = (Servicers::new(), FakeConsole::default());
+        let mut a = actor(&svc, &con, Obey::Exit, 64, 2);
+        start(&mut a, 2, 32, 1).unwrap();
+        let grant = block_on(a.claim(StartSpec::new(s(3), 24 * MIB, ded(1)))).unwrap();
+        let (snap, arm) = (Reply::new(), Reply::new());
+        let inbox: Mailbox<Envelope<'_>, 8> = Mailbox::new();
+        let mut take = core::pin::pin!(call(&inbox, &snap, Request::Snapshot));
+        let mut late = core::pin::pin!(call(&inbox, &arm, Request::Arm { grant, entry: 0 }));
+        let mut actor_loop = core::pin::pin!(a.run(&inbox));
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        assert!(take.as_mut().poll(&mut cx).is_pending());
+        assert!(late.as_mut().poll(&mut cx).is_pending());
+        for _ in 0..4 {
+            assert!(actor_loop.as_mut().poll(&mut cx).is_pending());
+        }
+        let core::task::Poll::Ready(Ok(Response::Snapshot(states, chunks))) =
+            take.as_mut().poll(&mut cx)
+        else {
+            panic!("no snapshot");
+        };
+        assert_eq!(states.iter().map(|x| x.slot).collect::<Vec<_>>(), [2]);
+        assert!(con.saw("slot 3: its image is still loading, the flip leaves it behind"));
+        assert!(late.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(svc.current(s(3)), None, "a start ran after the snapshot");
+
+        // De nieuwe kern: de partitie en de tweede core zijn weer vrij.
+        let (svc2, con2) = (Servicers::new(), FakeConsole::default());
+        let mut b = actor(&svc2, &con2, Obey::Exit, 64, 2);
+        b.adopt(&states, &chunks).unwrap();
+        assert_eq!(start(&mut b, 3, 24, 1), Ok(()));
     }
 
     /// De volumes van een bewoner gaan mee over de flip: de snapshot draagt

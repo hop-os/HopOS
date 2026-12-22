@@ -34,9 +34,7 @@ pub const HAND_VERSION: u64 = 8;
 /// (Derek, 01-11: geen begrenzing vooraf tot blijkt dat ze nodig is).
 pub const HANDOFF_TAIL: usize = 0x40000;
 // De grenzen van wat het blob per slot draagt. Eén set voor beide kanten:
-// de export (`slots::Lifecycle::snapshot`) weigert erboven vóór de sprong,
-// en `decode` neemt niet meer (tot 04-10 las hij 64 volumes van 4096
-// bytes, terwijl er nooit meer dan 32 van 256 in gingen).
+// een start weigert erboven (`System::start`), en `decode` neemt niet meer.
 /// Hoogstens zoveel poorten per slot.
 pub const MAX_FLIP_PORTS: usize = 64;
 /// De langste job- en groepsnaam.

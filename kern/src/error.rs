@@ -28,9 +28,6 @@ pub enum Error {
     StillOwned { slot: usize },
     /// Het slot bezit geen partitie.
     NotOwned { slot: usize },
-    /// Het slot leeft niet (een stroom, een dode context): niet over te
-    /// dragen in een flip.
-    NotLive { slot: usize },
     /// Een bereik dat vrij had moeten zijn, is (deels) van een ander.
     NotFree { base: u64, size: u64 },
     /// De tabel of lijst is vol (een vaste maat uit de bron).
@@ -103,7 +100,6 @@ impl fmt::Display for Error {
             ),
             Self::StillOwned { slot } => write!(f, "slot {slot} still owns a partition"),
             Self::NotOwned { slot } => write!(f, "slot {slot} owns no partition"),
-            Self::NotLive { slot } => write!(f, "slot {slot} is not live"),
             Self::NotFree { base, size } => {
                 write!(f, "range {base:#x}+{size:#x} is not free in this pool")
             }

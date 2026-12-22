@@ -245,8 +245,6 @@ pub trait Cage {
     /// Doet de context van `slot` op `core` niets meer (dood, leeg, of de
     /// core staat stil)?
     fn quiet(&self, slot: Slot, core: Core) -> bool;
-    /// Leeft de context van `slot` (ctx-staat live of saved)?
-    fn live(&self, slot: Slot) -> bool;
     /// De hard-kill: trek de vertaling van `slot` in, voor al zijn cores.
     fn revoke(&mut self, slot: Slot);
     /// Wacht `slot` op een gedeelde app-core nog op zijn eerste beurt

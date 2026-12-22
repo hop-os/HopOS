@@ -376,10 +376,9 @@ procedure).
 1. Hop stroomt een bundel in een rauw slot en stuurt `PrivOp::Flip` met de
    sha. De kern toetst de som en de switch-code, maakt de bundel plat achter
    Hop en relokeert (HOPRELO1).
-2. Warm: hopfs bevriezen en committen, de NAT-flows vangen
-   (`SnapshotNat`), USB stil, `Lifecycle::snapshot`, het handoff-blob op
-   `FLIP_HANDOFF_PA`, en de sprong. Koud: bewoners stoppen, app-cores uit,
-   springen zonder adoptie.
+2. Hopfs bevriezen en committen, USB stil, `Lifecycle::snapshot` (een image
+   dat nog laadt blijft achter, [flip.md](flip.md)), het handoff-blob op
+   `FLIP_HANDOFF_PA`, en de sprong. Alleen warm.
 3. De nieuwe kern leest het blob (`kernflip::adopted`), houdt de poorten
    vast vóór de eerste switch-ronde, adopteert de bewoners, publiceert de
    poorten opnieuw, zet de NAT terug; de guard van de watchdog (120 s,

@@ -1879,7 +1879,7 @@ impl<'i, 'r, const N: usize> System<'i, 'r, N> {
         } else {
             req.memory_limit
         };
-        let job = try_vec(req.job)?;
+        let job = start_job(&req)?;
         // Het slot kiest de actor: het laagste vrije, behalve dat van Hop
         // (dat tijdens zijn herstart even leeg staat). Geen maximum.
         let mut spec = StartSpec::free(mem, placement, self.privilege.as_ref().map(|p| p.slot));
@@ -2205,6 +2205,17 @@ fn start_ports(req: &StartReq<'_>) -> Result<Vec<u16>> {
     Ok(out)
 }
 
+/// De jobnaam van een start. Een naam die langer is dan de flip kan
+/// overdragen, wordt hier al geweigerd, zoals een te lang volumepad: anders
+/// viel een latere flip erover, na zijn 202.
+fn start_job(req: &StartReq<'_>) -> Result<Vec<u8>> {
+    let (len, max) = (req.job.len(), kernflip::MAX_FLIP_JOB);
+    if len > max {
+        return Err(Error::TooLarge { len, max });
+    }
+    try_vec(req.job)
+}
+
 /// De volumes van een start als genormaliseerde mount-tabel
 /// ([`rpc::mount_table`]: `/a/b`-vorm, langste `local` eerst). De ABI leent
 /// de bytes en toetste alleen de vorm; hier vallen de weigeringen die de
@@ -2434,6 +2445,17 @@ mod tests {
         let n = abi::hopabi::encode_req(&mut v, r).unwrap();
         v.truncate(n);
         v
+    }
+
+    #[test]
+    fn a_job_name_the_flip_cannot_carry_is_refused_at_the_start() {
+        let name = [b'j'; kernflip::MAX_FLIP_JOB + 1];
+        let job = |n: usize| StartReq {
+            job: &name[..n],
+            ..Default::default()
+        };
+        assert!(start_job(&job(kernflip::MAX_FLIP_JOB)).is_ok());
+        assert!(start_job(&job(kernflip::MAX_FLIP_JOB + 1)).is_err());
     }
 
     #[test]

@@ -20,7 +20,8 @@
 //! dan `fault at EL1 vec=4 esr=... (data abort, translation fault) ...
 //! HOPOS_SLOT_FAULT` met de échte ESR, ELR en FAR (30-09; daarvoor sprong
 //! zo'n fault naar een lege VBAR_EL1). Geen toets in de doorloop: de app
-//! stopt hier.
+//! stopt hier. Met `FAULT=<ip>:<poort>` valt hij pas als de server daar de
+//! verbinding sluit: zo kiest `tools/qemu-test-flip-left.sh` het moment.
 //!
 //! Twee rollen (`ROLE` in de env) voegen een toets toe:
 //!
@@ -124,7 +125,14 @@ async fn spike(app: &'static App) {
         app.ram_size(),
         app.tail().base().0
     );
-    if app.env("FAULT") == Some("1") {
+    if let Some(when) = app.env("FAULT") {
+        if let Some((ip, port)) = appnet::parse_addr(when) {
+            let _ = appnet::up(app);
+            let at = Duration::from_secs(5);
+            if let Ok(mut c) = TcpStream::connect_timeout(ip, port, at).await {
+                let _ = c.read(&mut [0u8; 1]).await;
+            }
+        }
         let below = app.ram_start().saturating_sub(0x1000);
         log!("HOPOS_APPSPIKE_FAULT reading {below:#x}, outside the stage-1 map");
         // Een vertaalfout op EL1: keert niet terug.

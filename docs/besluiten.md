@@ -59,6 +59,9 @@ koppen; de labels (R1, O3, F4, K2, N4, ...) zijn dezelfde.
   lease en de klok gaan mee; de conntrack en de open verbindingen niet.
 - Elke weigering valt vóór de 202. Daarna is elke fout `HOPOS_FATAL`
   (§13.7).
+- **Een slot dat niet draait, houdt de flip niet tegen** (Derek, 22-12). Een
+  image dat nog laadt blijft achter, een app die al dood is gaat dood mee, en
+  Hop ruimt op en probeert opnieuw ([flip.md](flip.md)).
 - riscv64 flipt niet (F2, 07-11).
 - Geen vluchtrecorder: wat kern B als laatste zei, staat in de console-ring
   die een reset overleeft (F1, 07-11).

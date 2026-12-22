@@ -44,6 +44,7 @@ store         sh tools/qemu-test-store.sh
 sync          python3 tools/qemu-test-sync.py
 flip          sh tools/qemu-test-flip.sh
 flip-mismatch MISMATCH=1 sh tools/qemu-test-flip.sh
+flip-left     sh tools/qemu-test-flip-left.sh
 flip-oscore   OSCORE=1 sh tools/qemu-test-flip.sh
 flip-rpi4     BOARD=rpi4 sh tools/qemu-test-flip.sh
 flip-uefi     BOARD=uefi sh tools/qemu-test-flip.sh

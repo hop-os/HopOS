@@ -1031,7 +1031,9 @@ handoff, en een koude boot is een boot zonder handoff. riscv64 flipt niet.
 3. **USB stil.** **Waarom:** DMA-masters op de RP1 schreven door de
    link-reset van kern B heen (Pi 5, 30-09).
 4. **`Lifecycle::snapshot`**, het laatste `.await`: de bewoners en het
-   kooi-geheugen. Dan de lease en de wandklok.
+   kooi-geheugen. Een image dat nog laadt blijft achter; een dode app gaat
+   mee en wordt bij kern B gestopt (`docs/flip.md`). Daarna neemt de
+   lifecycle niets meer aan. Dan de lease en de wandklok.
 5. **`handoff_and_jump`:**
    1. De klok vol, een aai van de watchdog, de coprocessoren stil (de SMC
       van Apple).

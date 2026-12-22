@@ -310,6 +310,14 @@ impl<I: Isa> Kooi<I> {
         matches!(self.ctx_state(slot), Some(CtxState::Empty | CtxState::Dead))
     }
 
+    /// Leeft de context van `slot`?
+    fn live(&self, slot: Slot) -> bool {
+        matches!(
+            self.ctx_state(slot),
+            Some(CtxState::Running | CtxState::Saved | CtxState::BootPending)
+        )
+    }
+
     /// Leest woord `off` van de control-page van `slot`, vers uit DRAM: de
     /// app schrijft hem met zijn eigen cache, of met de MMU uit.
     fn ctrl_read(&self, slot: Slot, off: u64) -> u64 {
@@ -704,13 +712,6 @@ impl<I: Isa> Cage for Kooi<I> {
             .smp_ctx_pa(c)
             .is_ok_and(|x| matches!(el2::ctx_state(x), Some(CtxState::Empty | CtxState::Dead)));
         sec_dead || parked
-    }
-
-    fn live(&self, slot: Slot) -> bool {
-        matches!(
-            self.ctx_state(slot),
-            Some(CtxState::Running | CtxState::Saved | CtxState::BootPending)
-        )
     }
 
     fn revoke(&mut self, slot: Slot) {

@@ -74,9 +74,6 @@ docs/measurements.md, de details per board in docs/boards-*.md.
       (05aee54): de LicheeRV begint koud leeg, een flip blijft stateful.
 ### Fixen
 
-- [ ] `HOPOS_IRQ_STUCK` wordt nergens gedrukt (hing aan het dode irq::run;
-      docs/boards-pi.md belooft hem): één regel bij een storm die de ronde
-      beëindigt en bij de eerste verdwaalde lijn.
 - [ ] Een warme flip verplaatst Hop niet; na een flip met een andere groep
       zegt de bootregel `hop` terwijl Hop nog in `system` zit, en jobs met
       `sharegroup: hop` krijgen tot de volgende koude start een eigen core.

@@ -1373,7 +1373,7 @@ impl<L: Console> Desk<'_, L> {
 
     /// Eén regel per levensduur bij de eerste geslaagde schrijf in een
     /// volume: het bewijs dat een bewoner zijn staat buiten zijn eigen root
-    /// bewaart (Hop: `/hop/agent-state.json`).
+    /// bewaart.
     fn first_save(&mut self, c: &FsCall) {
         match self.seen_mut(c.slot) {
             Ok(e) if e.saved != Some(c.generation) => e.saved = Some(c.generation),

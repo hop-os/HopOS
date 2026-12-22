@@ -246,10 +246,9 @@ pub(crate) const HOP_SLOT: usize = 1;
 /// board zegt het (`Board::HOP_MEM`).
 const HOP_MEM: u64 = <crate::Machine as board::Board>::HOP_MEM;
 
-/// Het volume van Hop: `/hop` in zijn zicht, `/volumes/hop` op hopfs. Daar
-/// bewaart `agentd-hopos` zijn `agent-state.json` en leest hij hem na een
-/// herstart terug (`Node::restore`); zijn eigen root (`/.tasks/slot1`) is
-/// bij elke start leeg, het volume niet.
+/// Het volume van Hop: `/hop` in zijn zicht, `/volumes/hop` op hopfs. Hop
+/// leest er alleen `init-jobs.json`, als de init-jobs niet in de env pasten
+/// (`kern::nodecfg`). Zijn staat ligt sinds 02-10 in de kern (`STATE_PUT`).
 const HOP_VOLUME: (&[u8], &[u8]) = (b"/hop", b"/volumes/hop");
 
 /// De agent-poort van Hop; de leader luistert op poort + 1000 (zoals Go).

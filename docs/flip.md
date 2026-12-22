@@ -247,10 +247,10 @@ dezelfde HMAC als een jobspec (met `hopos.insecure=1` zonder).
 | --- | --- | --- | --- | --- |
 | QEMU virt | `flip-bundle.sh virt` | `0x4020_0000` (link.ld) | de staging van QEMU op `0xB020_0000`, de boot-scratch-pagina's op `0xB000_0000` | `sh tools/qemu-test-flip.sh`, ook `MISMATCH=1` en `OSCORE=1` |
 | UEFI (EDK2) | `flip-bundle.sh uefi` | de basis die de firmware koos (`__efi_head`), binnen `SizeOfImage` | de loader-regio van het kernvenster (`0x5000_0000` + 256 MB) | `BOARD=uefi sh tools/qemu-test-flip.sh` |
-| Orion O6N | `flip-bundle.sh o6n` | idem | idem, venster op `0x8800_0000` | nog niet op ijzer |
-| Ampere Altra | `flip-bundle.sh altra` | idem | idem, venster op `0xB000_0000` | nog niet op ijzer |
-| Pi 4, Pi 5 | `flip-bundle.sh rpi4` / `rpi5` | `0x80000` (link-raspi.ld) | achter de initramfs van Hop op `0x0F20_0000`, de boot-scratch op `0x0F10_0000` | bundels gebouwd; de ingang op QEMU raspi4b (`BOARD=rpi4 sh tools/qemu-test-flip.sh`); nog niet op ijzer |
-| Radxa Zero 3E | `flip-bundle.sh radxa` | `0x0221_0000` (link-rk3566.ld) | het staging-venster op `0x0780_0000`, de trampoline op de bovenste pagina van de kern-RAM (`0x061F_F000`), buiten de heap | bundel gebouwd; de ingang is `_start`, dezelfde als virt (`OSCORE=1`); nog niet op ijzer |
+| Orion O6N | `flip-bundle.sh o6n` | idem | idem, venster op `0x8800_0000` | op ijzer (ALLES.md) |
+| Ampere Altra | `flip-bundle.sh altra` | idem | idem, venster op `0xB000_0000` | op ijzer, 03-10 (ALLES.md) |
+| Pi 4, Pi 5 | `flip-bundle.sh rpi4` / `rpi5` | `0x80000` (link-raspi.ld) | achter de initramfs van Hop op `0x0F20_0000`, de boot-scratch op `0x0F10_0000` | op ijzer (ALLES.md); de ingang ook op QEMU raspi4b (`BOARD=rpi4 sh tools/qemu-test-flip.sh`) |
+| Radxa Zero 3E | `flip-bundle.sh radxa` | `0x0221_0000` (link-rk3566.ld) | het staging-venster op `0x0780_0000`, de trampoline op de bovenste pagina van de kern-RAM (`0x061F_F000`), buiten de heap | op ijzer (ALLES.md); de ingang is `_start`, dezelfde als virt (`OSCORE=1`) |
 | Mac mini M4 | `flip-bundle.sh apple` | `0x101_0000_0000` (link-apple.ld `KERN_BASE`, het RAM-venster) | de staging in de loader-regio (`LOADER` + 2 MB) met het blob vlak onder de stagingkop; de trampoline op de bovenste pagina van de kern-RAM, buiten de heap (`board/apple/src/slots.rs`) | op ijzer geflipt tot 3.0.20 (24-10, ALLES.md), met het blob van versie 6 |
 
 Wat per board eerst te kijken is, morgen op het ijzer:

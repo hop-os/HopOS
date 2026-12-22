@@ -447,7 +447,6 @@ naar deze tabel. Verder pollt niets (O4, 01-11).
 | De slaap van de kern op de LicheeRV | `cpu::riscv::idle::WFI_CAP_NS` (`board/licheerv`) | hoogstens 2 ms | IJzer: op de SG2002 wekt een `wfi` op `mtimecmp` niet betrouwbaar (01-08), en de C906L heeft geen bel naar de C906B. Na elke slaap kijkt de deur in de ringen en de outboxen |
 | De slaap van de kern op WFE | `cpu::idle::Mode::Wfe`: de Pi's, de M4 als de timer-FIQ zijn core niet bereikt | de event-stream, ~1 ms | IJzer: WFI op de timer is op de Pi's niet gemeten, en op de M4 bereikt de timer-FIQ een door de kern opgebrachte core niet (29-08). Een slaap die niet wekt is een hang |
 | De wekker van de app-cores op de M4 | `hopos/src/cage.rs` (`WAKE_EVERY`) | 1 ms | IJzer: een app-core die in de WFI van de switcher slaapt, wekt geen eigen timer-FIQ (02-09); de kern is de enige die hem wekt |
-| De p-states op de M4 | `board/apple/src/lib.rs` (`PSTATE_WATCH_EVERY`) | 2 s | Een meting, alleen-lezen: de APSC heeft geen melding naar ons |
 
 Geen poll maar een klok, omdat de klok het werk is: het aaien van de
 watchdog (2 s), `HOPOS_TICK` (1 s), de telemetrie (1 s), de commit van
@@ -575,7 +574,7 @@ mee; wat een build niet heeft, staat als stub in `off.rs`. Meten gaat op
   `FB_*`-env, en de kernconsole van het scherm af en terug.
 - `gui/usbin`: zet HID om naar JSON-regels voor de houder van het glas
   (poort 7879).
-- `gui/rkscan`: VOP2 en DW-HDMI van de RK3566 (nog niet op ijzer).
+- `gui/rkscan`: VOP2 en DW-HDMI van de RK3566.
 - `media/mve`: de Linlon V8-VPU van de O6N als `driver_codec::Engine`.
 - `media/optical`: BOT en MMC READ(10) over `usb`.
 

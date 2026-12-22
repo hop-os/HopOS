@@ -279,16 +279,11 @@ slot-adres). Daarna, in deze volgorde:
   zijn staat en de jobs overleven geen herstart, en `/hop/init-jobs.json`
   bestaat niet (`hopos.init[]` in de config werkt wel, via de env).
 - Hop komt uit de initrd, dus een nieuwe Hop is een nieuwe kaart (of een
-  nieuwe `hopos.ird` op de FAT). Een koude kern-flip start Hop uit dezelfde
-  initrd (U-Boot's DTB en initrd blijven gaten in de pool); op ijzer nog
-  niet geprobeerd.
-- Op ijzer is Hop op de Radxa nog nooit gestart: de container, de splitsing
-  en de kaart zijn op de host bewezen, niet op dit silicium (QEMU heeft
-  geen RK3566).
-- Geen framebuffer-console en geen VOP2/HDMI-scanout.
-- De TSADC converteerde op v2 nooit (zie stap 9); de Rust-init is die van
-  Linux, en of hij hier wel meet, zegt de eerste boot. De
-  hardware-thermal-shutdown blijft uit tot er een meting is.
+  nieuwe `hopos.ird` op de FAT), of een `POST /restart` met een nieuw image
+  tot de volgende koude boot.
+- De TSADC converteert niet (zie stap 9), op v2 niet en met de Rust-init, die
+  van Linux is, ook niet (ALLES.md). De hardware-thermal-shutdown blijft uit
+  tot er een meting is.
 - usbdrd30 is de USB-C, en dat is ook de voedingsingang: in hostmodus
   levert hij geen VBUS (de boost van de RK817, `OTG_SWITCH`, zit achter
   I2C; v3 praat op i2c0 alleen met vdd_cpu, `board/rk3566/src/i2c.rs`). Een apparaat dat van de bus leeft, heeft daar
@@ -301,6 +296,3 @@ slot-adres). Daarna, in deze volgorde:
   klemt het plafond (1416, 1608) als het bord zonder koeling warm wordt.
 - De pool eindigt op 0xF000_0000: een bord met 8 GB gebruikt alleen de onderste
   3,75 GB.
-- `hopos/src` noemt het board nog `board_qemuvirt`; main.rs laat die naam
-  naar `board_rk3566` wijzen, net als voor de Pi's. Een neutrale naam in
-  slots.rs, cage.rs en flip.rs is de nette vervolgstap.

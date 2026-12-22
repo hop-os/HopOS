@@ -57,10 +57,10 @@ build niet heeft, staat als stub in `hopos/src/off.rs`.
 | --- | --- | --- | --- |
 | QEMU virt | `-device ramfb` | `board/qemuvirt/src/ramfb.rs`: fw_cfg `etc/ramfb`, 1280x800 op 0xC400_0000 | `GUI=1 sh tools/qemu-test.sh`: de console op het glas, screendump getoetst |
 | UEFI (EDK2, QEMU) | GOP | `board/uefi/src/gop.rs`, vóór `ExitBootServices`; met `-device ramfb` geeft EDK2 een GOP | `GUI=1 sh tools/qemu-uefi-test.sh`: GOP 800x600 op 0xfc7a_0000, de console erop, de hele keten groen |
-| Orion O6N | GOP van de eigen firmware | die van het UEFI-board (`board_uefi::On`, `board/uefi/src/gop.rs`) | nooit op ijzer |
-| Ampere Altra | GOP (BMC-VGA) | idem | nooit op ijzer |
-| Raspberry Pi 4 en 5 | HDMI via de firmware | `board/raspi/src/vcfb.rs`: DTB-simplefb, anders `FB_ALLOC` over de mailbox (1920x1080) | nooit op ijzer |
-| Radxa Zero 3E | HDMI via onze eigen keten | `board/rk3566/src/display.rs` over `gui-rkscan` | nooit op ijzer |
+| Orion O6N | GOP van de eigen firmware | die van het UEFI-board (`board_uefi::On`, `board/uefi/src/gop.rs`) | op ijzer (ALLES.md) |
+| Ampere Altra | GOP (BMC-VGA) | idem | op ijzer, 03-10 (1024x768) |
+| Raspberry Pi 4 en 5 | HDMI via de firmware | `board/raspi/src/vcfb.rs`: DTB-simplefb, anders `FB_ALLOC` over de mailbox (1920x1080) | Pi 4 op ijzer; de Pi 5 weigert elke framebuffer sinds de herflash (ALLES.md) |
+| Radxa Zero 3E | HDMI via onze eigen keten | `board/rk3566/src/display.rs` over `gui-rkscan` | op ijzer, 02-10 (1080p60) |
 
 De USB-invoer per board (`Board::usb_hosts`, `board/<x>/src/usb.rs`):
 
@@ -68,10 +68,10 @@ De USB-invoer per board (`Board::usb_hosts`, `board/<x>/src/usb.rs`):
 | --- | --- | --- | --- | --- |
 | QEMU virt | `qemu-xhci` | PCIe-host van virt (ECAM 0x3f00_0000, `highmem-ecam=off`), klasse 0x0c0330 op bus 0; de BAR wijzen we zelf toe uit het 32-bit MMIO-venster (geen firmware) | bovenste 2 MB van `BLK_DMA`, 0x4fe0_0000 | `GUI=display sh tools/qemu-test.sh` groen |
 | UEFI (EDK2, QEMU) | elke xHCI op de MCFG-segmenten | klasse 0x0c0330, BAR 0 van de firmware, boven 1 TB via `map_device` | bovenste 2 MB van `BLK_DMA`, gelijk verdeeld | handmatig 29-09: twee xHCI's (de ESP-stick en `qemu-xhci`), toetsenbord, muis, opslag |
-| Orion O6N | tien native xHCI's (XHC0..5, USB0..3) | platformapparaten in de DSDT (`PNP0D10`), aan/uit en host/device uit het variabelen-RAM van de firmware (`GNVA`, `GNVL`); `usb_firmware.rs` leest de exacte vorm | bovenste 2 MB van `BLK_DMA` (de NVMe neemt de onderste 4), tien vaste stukken | nooit op ijzer |
-| Raspberry Pi 5 | twee xHCI's in de RP1 (`rp1-usb0`, `rp1-usb1`) | achter de PCIe-link die de NIC-probe traint; zonder link geen controller | 0x14a0_0000 (2 MB, `board_raspi::usb::USB_DMA`), `bus_off` 0x10_0000_0000 | nooit op ijzer |
-| Raspberry Pi 4 | de VL805 | de BCM2711-RC op (gen 2), BAR 0 op PCIe 0xf800_0000 = CPU 0x6_0000_0000 (gigabyte 24 als Device erbij), met de endpoint dicht, dan `NOTIFY_XHCI_RESET` over de mailbox als config 0x50 nul is, wachten tot er een versie staat (hoogstens 1 s, twee ketens), en pas dan memory-decode aan | 0x14a0_0000 (2 MB) | nooit op ijzer |
-| Radxa Zero 3E | twee DWC3-cores (`usbdrd30`, `usbhost30`) | vaste SoC-adressen; hostmodus via `driver-dwc3`, de klokken en PHY's van U-Boot | `USB_DMA` van het plan (0x06c0_0000), gehalveerd | nooit op ijzer |
+| Orion O6N | tien native xHCI's (XHC0..5, USB0..3) | platformapparaten in de DSDT (`PNP0D10`), aan/uit en host/device uit het variabelen-RAM van de firmware (`GNVA`, `GNVL`); `usb_firmware.rs` leest de exacte vorm | bovenste 2 MB van `BLK_DMA` (de NVMe neemt de onderste 4), tien vaste stukken | op ijzer (ALLES.md) |
+| Raspberry Pi 5 | twee xHCI's in de RP1 (`rp1-usb0`, `rp1-usb1`) | achter de PCIe-link die de NIC-probe traint; zonder link geen controller | 0x14a0_0000 (2 MB, `board_raspi::usb::USB_DMA`), `bus_off` 0x10_0000_0000 | op ijzer alleen zonder apparaat erin |
+| Raspberry Pi 4 | de VL805 | de BCM2711-RC op (gen 2), BAR 0 op PCIe 0xf800_0000 = CPU 0x6_0000_0000 (gigabyte 24 als Device erbij), met de endpoint dicht, dan `NOTIFY_XHCI_RESET` over de mailbox als config 0x50 nul is, wachten tot er een versie staat (hoogstens 1 s, twee ketens), en pas dan memory-decode aan | 0x14a0_0000 (2 MB) | de controller op ijzer, 03-10; een toetsenbord en de display-app nog niet |
+| Radxa Zero 3E | twee DWC3-cores (`usbdrd30`, `usbhost30`) | vaste SoC-adressen; hostmodus via `driver-dwc3`, de klokken en PHY's van U-Boot | `USB_DMA` van het plan (0x06c0_0000), gehalveerd | op ijzer alleen zonder apparaat erin |
 | Ampere Altra | (xHCI op PCIe, zoals UEFI) | niet bedraad: `board/altra` geeft `usb_hosts` niet door | | |
 
 ### Wat je op het scherm hoort te zien
@@ -104,8 +104,7 @@ De USB-invoer per board (`Board::usb_hosts`, `board/<x>/src/usb.rs`):
   zodat kern B weer op het glas tekent; elke wijziging van de kern aan die
   map gaat via `Board::remap` in de tabellen van de stub, nooit uit de
   heap (de map overleeft de flip, de heap niet). Op QEMU getoetst met
-  `GUI=1 BOARD=uefi tools/qemu-test-flip.sh`. Nooit op ijzer gezien; de
-  O6N-console na de exit is zelf nog open (docs/boards.md).
+  `GUI=1 BOARD=uefi tools/qemu-test-flip.sh`.
 
 ## De grant
 

@@ -33,9 +33,9 @@
 //! Stateless of stateful, zoals in Go: `hopos.storage=stateless` (de default)
 //! negeert bij een koude boot het indexbestand en begint leeg
 //! (`HOPOS_FS_STATELESS`): een device begint schoon en vergeet alles.
-//! `hopos.storage=stateful` laadt de laatst vastgelegde boom, en Hop's staat
-//! op `/hop/` overleeft dan een herstart. Een flip is altijd stateful: de
-//! nieuwe kern mount precies de generatie die de oude vastlegde.
+//! `hopos.storage=stateful` laadt de laatst vastgelegde boom, met de volumes
+//! van de apps. Een flip is altijd stateful: de nieuwe kern mount precies de
+//! generatie die de oude vastlegde.
 
 use crate::Disk;
 use alloc::boxed::Box;

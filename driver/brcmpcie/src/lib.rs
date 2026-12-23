@@ -45,7 +45,8 @@
 
 use core::fmt;
 use dev::{Pa, Reg};
-use driver_pcie::Bdf;
+use driver_pcie::aspm::{self, End, NoL1};
+use driver_pcie::{Bdf, probe};
 
 #[cfg(test)]
 mod tests;
@@ -69,6 +70,12 @@ pub mod off {
     pub const CFG_LINK_CAP: u64 = 0x04dc;
     /// PM-klokperiode [7:0].
     pub const CFG_PHY_CTL15: u64 = 0x184c;
+    /// De tellers van de link: aan [0], de meetduur in µs [31:4] (0 = door
+    /// blijven tellen); 0 naar 1 wist ze.
+    pub const PL_STATS_CTRL: u64 = 0x1940;
+    /// Hoe vaak de link door Recovery ging [15:0]; elke uitgang uit L1 is er
+    /// een (PCIe r5.0 §4.2.6.7).
+    pub const PL_LTSSM_STATS_CNT: u64 = 0x19b4;
     /// Interne PHY-MDIO: adres.
     pub const MDIO_ADDR: u64 = 0x1100;
     /// Interne PHY-MDIO: schrijfdata.
@@ -158,6 +165,22 @@ const CTRL1_EN_VDM_QOS: u32 = 1 << 5;
 /// PRIV1_ROOT_CAP: het veld L1SS_MODE, en de waarde "geen L1-substates".
 const ROOT_CAP_L1SS_MASK: u32 = 0xf8;
 const ROOT_CAP_NO_L1SS: u32 = 2 << 3;
+
+/// De twee einden van de link: de root-poort zelf en de endpoint erachter.
+const ROOT: Bdf = Bdf {
+    bus: 0,
+    dev: 0,
+    func: 0,
+};
+const ENDPOINT: Bdf = Bdf {
+    bus: 1,
+    dev: 0,
+    func: 0,
+};
+/// De proef van [`Rc::l1`]: zo vaak in slaap laten vallen en wekken, en zo
+/// lang stil ervoor.
+const L1_WAKES: u32 = 8;
+const L1_IDLE_NS: u64 = 1_000_000;
 
 const RGR1_PERST: u32 = 1 << 0;
 const RGR1_BRIDGE_RST: u32 = 1 << 1;
@@ -264,6 +287,47 @@ impl fmt::Display for Error {
                 )
             }
         }
+    }
+}
+
+/// Wat [`Rc::l1`] deed en mat, voor de bootregel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct L1 {
+    /// De root-poort.
+    pub up: End,
+    /// De endpoint.
+    pub down: End,
+    /// Aan, of waarom niet.
+    pub on: Result<(), NoL1>,
+    /// Antwoordde de endpoint na elke pauze nog? Zo niet, dan is de link weg.
+    pub alive: bool,
+    /// Een configlees met de link wakker, en de langste vanuit stilstand.
+    pub awake_ns: u64,
+    /// Zie [`awake_ns`](Self::awake_ns).
+    pub wake_ns: u64,
+    /// Hoe vaak de link tijdens de proef door Recovery ging: nul betekent
+    /// dat hij nooit in L1 kwam.
+    pub recoveries: u32,
+}
+
+impl fmt::Display for L1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.on {
+            Ok(()) => f.write_str("ASPM L1 on")?,
+            Err(why) => write!(f, "ASPM L1 off, {why}")?,
+        }
+        write!(f, ": root {}, endpoint {}", self.up, self.down)?;
+        if !self.alive {
+            return f.write_str("; the endpoint is GONE after L1");
+        }
+        write!(
+            f,
+            "; config read {} ns awake, {} ns after {} us idle, {} link recoveries in {L1_WAKES} rounds",
+            self.awake_ns,
+            self.wake_ns,
+            L1_IDLE_NS / 1000,
+            self.recoveries
+        )
     }
 }
 
@@ -433,7 +497,7 @@ impl Rc {
     /// drijft de RC de refclk onvoorwaardelijk en adverteert hij geen
     /// L1-substates. Voor een poort waarvan CLKREQ# niet tot de endpoint
     /// hoeft te lopen (de FFC van pcie1: een M.2-adapter mag hem laten
-    /// hangen).
+    /// hangen), en voor elke poort met L1 aan ([`l1`](Self::l1)).
     #[must_use]
     pub const fn with_safe_clkreq(mut self) -> Self {
         self.clkreq_safe = true;
@@ -541,7 +605,8 @@ impl Rc {
             self.r(off::MISC_CTRL)
                 .update(|v| (v & !MISC_CTRL_SCB0_MASK) | (scb << MISC_CTRL_SCB0_SHIFT));
         }
-        // ASPM: alleen L1 adverteren (DT aspm-no-l0s); klasse PCI-bridge.
+        // ASPM: alleen L1 adverteren (DT aspm-no-l0s), aan zet [`Rc::l1`]
+        // hem; klasse PCI-bridge.
         self.r(off::CFG_LINK_CAP)
             .update(|v| (v & !0xc00) | (2 << 10));
         self.r(off::CFG_ID_VAL3)
@@ -777,6 +842,49 @@ impl Rc {
     pub fn open_endpoint(&self) {
         let cmd = self.cfg_read32(1, 0, 0, off::CFG_COMMAND);
         self.cfg_write32(1, 0, 0, off::CFG_COMMAND, cmd | 0x6);
+    }
+
+    /// Zet ASPM L1 aan op deze link (`driver_pcie::aspm`; Linux doet het op
+    /// de Pi ook, `CONFIG_PCIEASPM_POWERSAVE`), en beproeft hem: een paar keer
+    /// stil laten vallen en met een configlees wekken. Alleen met DL actief,
+    /// en als laatste stap, als de driver van de endpoint al werkt. `None`
+    /// zonder PCIe-capability.
+    ///
+    /// Vraagt [`with_safe_clkreq`](Self::with_safe_clkreq): dan blijft de
+    /// refclk ook in L1 staan en hangt het wekken niet aan CLKREQ#.
+    pub fn l1(&self) -> Option<L1> {
+        let end = |bdf| End::read(self, &probe(self, bdf)?);
+        let (mut up, mut down) = (end(ROOT)?, end(ENDPOINT)?);
+        let read = || {
+            let t0 = (self.now)();
+            let id = self.cfg_read32(1, 0, 0, 0);
+            (id, (self.now)().saturating_sub(t0))
+        };
+        let on = aspm::l1_on(self, &mut up, &mut down);
+        // Meteen na de vorige toegang: de link is nog wakker.
+        let (id, awake_ns) = read();
+        let ctrl = self.r(off::PL_STATS_CTRL);
+        ctrl.write(0);
+        ctrl.write(1);
+        let (mut alive, mut wake_ns) = (true, 0);
+        for _ in 0..L1_WAKES {
+            dev::delay(self.now, L1_IDLE_NS);
+            let (got, ns) = read();
+            wake_ns = wake_ns.max(ns);
+            alive = got == id && id != u32::MAX;
+            if !alive {
+                break;
+            }
+        }
+        Some(L1 {
+            up,
+            down,
+            on,
+            alive,
+            awake_ns,
+            wake_ns,
+            recoveries: self.r(off::PL_LTSSM_STATS_CNT).read() & 0xffff,
+        })
     }
 
     /// Legt een endpoint stil die een vorige eigenaar liet draaien:

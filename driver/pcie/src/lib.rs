@@ -38,6 +38,8 @@ use bounded::BoundedVec;
 use core::fmt;
 use dev::Pa;
 
+pub mod aspm;
+
 #[cfg(test)]
 mod tests;
 

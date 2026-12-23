@@ -263,8 +263,24 @@ impl<const CM5: bool> Soc for Bcm2712<CM5> {
         cpu::println!(
             "net: gem up, link pending (autoneg), RX and TX done on INTID {id} (RP1 MSI-X via the MIP)"
         );
+        link_l1(&rc, "net: pcie2").map_err(Error::Nic)?;
         Ok(Some(nic))
     }
+}
+
+/// ASPM L1 op een link waarvan de driver al werkt (`Rc::l1`), met één regel.
+/// Een link die er niet uit terugkomt, is het ijzer dat faalt.
+pub(crate) fn link_l1(rc: &Rc, who: &str) -> Result<(), &'static str> {
+    match rc.l1() {
+        None => cpu::println!("{who}: no PCIe capability, ASPM untouched HOPOS_PCIE_POWER"),
+        Some(l) => {
+            cpu::println!("{who}: {l} HOPOS_PCIE_POWER");
+            if !l.alive {
+                return Err("the PCIe link did not come back from ASPM L1");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Is het gedeelde RESCAL-blok in dit kernleven al gekalibreerd? Eén keer,
@@ -453,6 +469,7 @@ fn rp1_rc(now: fn() -> u64) -> Rc {
             now,
         )
     }
+    .with_safe_clkreq()
 }
 
 /// Zet RP1-GPIO `pin` als software-output (funcsel 5 = sys_rio) op het

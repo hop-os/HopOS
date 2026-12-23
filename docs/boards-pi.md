@@ -267,7 +267,8 @@ Linux' `pcie-brcmstb.c`:
 | Inbound 1 | al het DRAM op PCIe 0x10_0000_0000: de schijf ziet de DMA-regio op fysiek + 0x10_0000_0000 (`Nvme::new_behind`), hetzelfde venster als de RP1 | `dma-ranges` |
 | Inbound 2 | PCIe 0xff_ffff_f000 is MIP1 (0x10_0013_1000): het MSI-adres | `dma-ranges` |
 | De lijn | MSI-X vector 0 naar MIP1 met data 8, dat is GIC-SPI 247 + 8 = 255, INTID 287, een flank. NIET het MSI-blok van de RC zelf (SPI 224): dat gebruikt Linux alleen met de overlay `pciex1-compat-pi5,no-mip` | `msi-parent = <&mip1>`, `msi-ranges`, `brcm,msi-offset = <8>`, `irq-bcm2712-mip.c` |
-| CLKREQ# | de stand "safe": na de training drijft de RC de refclk altijd, geen L1-substates. Ook op de CM5, waar de DT niets zegt (Linux' "default", met L1-substates): wij zetten ASPM nergens aan, en "safe" vraagt niets van CLKREQ# | `brcm,clkreq-mode = "safe"` (Pi 5) |
+| CLKREQ# | de stand "safe": na de training drijft de RC de refclk altijd, geen L1-substates. Ook op de CM5, waar de DT niets zegt (Linux' "default", met L1-substates), en sinds 23-12 op pcie2: "safe" vraagt niets van CLKREQ#, ook niet in L1 | `brcm,clkreq-mode = "safe"` (Pi 5) |
+| ASPM | L1 aan op pcie1 en pcie2 (`Rc::l1`, `driver_pcie::aspm`), als laatste stap van de probe, met een proef: acht keer 1 ms stil en wekken. De regel `HOPOS_PCIE_POWER` geeft LNKCTL van beide einden, de wektijd en de recoveries (0 = nooit in L1 geweest). Een endpoint die niet terugkomt is `HOPOS_FATAL` | Linux: `CONFIG_PCIEASPM_POWERSAVE` in `bcm2712_defconfig`; op pcie1 daar ook L0s |
 | QoS | de FIFO-afbeelding 3/3/3/3 op alle acht traffic classes, VDM-ontvangst uit (pcie2 houdt zijn VDM-QoS) | `brcm,fifo-qos-map` |
 | Snelheid | gen 2 (`dtparam=pciex1_gen=3` van Linux volgen we niet) | `max-link-speed` |
 

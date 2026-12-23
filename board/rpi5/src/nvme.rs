@@ -663,6 +663,7 @@ pub(crate) fn probe(ctx: &DiskCtx, cm5: bool) -> Result<Option<Nvme<Pci>>, Error
         line.0,
         line.0 - 32
     );
+    crate::link_l1(&rc, "disk: pcie1").map_err(Error::Disk)?;
     Ok(Some(disk))
 }
 

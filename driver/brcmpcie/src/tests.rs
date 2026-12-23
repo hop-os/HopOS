@@ -447,3 +447,48 @@ fn the_config_space_serves_driver_pcie() {
     r.write16(bdf, 0x42, 0x8000);
     assert_eq!(dev::read32(cfg(0x40)), 0x8000_0011);
 }
+
+/// L1 over de echte weg: de capability van de root-poort op 0xac, die van de
+/// endpoint achter het EXT_CFG-venster. De proef wekt acht keer na 1 ms, telt
+/// de recoveries, en ziet een endpoint die niet meer antwoordt.
+#[test]
+fn l1_is_set_on_both_ends_and_tried() {
+    let mut b = block(MMIO_SIZE);
+    let mut sw = block(0x100);
+    let (bp, sp) = (pa(&mut b), pa(&mut sw));
+    let r = pcie1(bp, sp);
+    let ep = off::EXT_CFG_DATA;
+    assert_eq!(r.l1(), None, "nothing there");
+    for (at, id, cap) in [(0, 0x2712_14e4, 0xac), (ep, 0xa808_144d, 0x70)] {
+        let w = |o: u64, v| dev::write32(bp.add(at + o), v);
+        w(0, id);
+        w(4, 1 << 20);
+        w(0x34, cap);
+        w(u64::from(cap), 0x10);
+        w(u64::from(cap) + 4, 7 << 9);
+        w(u64::from(cap) + 0xc, (1 << 11) | (6 << 15));
+        w(u64::from(cap) + 0x10, 0x1042_0040);
+    }
+    dev::write32(bp.add(off::PL_LTSSM_STATS_CNT), 0x0007_0008);
+    let t0 = NOW.load(SeqCst);
+    let l = r.l1().unwrap();
+    assert!(NOW.load(SeqCst) - t0 >= 8_000_000, "eight pauses of 1 ms");
+    assert_eq!((l.on, l.alive, l.recoveries), (Ok(()), true, 8));
+    assert!(l.up.l1() && l.down.l1());
+    assert_eq!(dev::read32(bp.add(0xbc)), 0x1042_0042);
+    assert_eq!(dev::read32(bp.add(ep + 0x80)), 0x1042_0042);
+    assert_eq!(dev::read32(bp.add(off::PL_STATS_CTRL)), 1);
+    let line = l.to_string();
+    assert!(
+        line.starts_with("ASPM L1 on: root 00:00.0 LNKCTL 0x0042")
+            && line.ends_with("8 link recoveries in 8 rounds"),
+        "{line}"
+    );
+    // Zonder L1 aan de overkant blijft hij uit, en de regel zegt waarom.
+    dev::write32(bp.add(ep + 0x7c), 0);
+    let line = r.l1().unwrap().to_string();
+    assert!(
+        line.starts_with("ASPM L1 off, one of the ends does not support it"),
+        "{line}"
+    );
+}

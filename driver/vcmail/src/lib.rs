@@ -405,12 +405,13 @@ impl Mbox {
     }
 
     /// Zet klok `id` op `hz` en geeft de waarde die de firmware werkelijk
-    /// koos. Met skip-turbo = 1: zonder dat zet de firmware bij elke ARM-klok
-    /// boven `arm_freq_min` ook de rest van de chip op turbo. GEMETEN 23-12 op
-    /// de CM5 bij ARM 1500 MHz: core 910 in plaats van 500 MHz, V3D 1150 in
-    /// plaats van 500 MHz, en 0,88 V in plaats van 0,75 V.
-    pub fn set_clock_rate(&mut self, id: u32, hz: u32) -> Result<u32> {
-        let mut w = [id, hz, 1];
+    /// koos. Zonder `skip_turbo` beslist de firmware ook over de turbo van de
+    /// rest van de chip: aan boven `arm_freq_min`, uit op dat minimum. Met
+    /// `skip_turbo` blijft de turbo zoals hij was, en staat hij aan, dan
+    /// blijft ook de klok staan. GEMETEN 23-12 op de CM5 bij ARM 1500 MHz:
+    /// met turbo core 910, V3D 1150 MHz en 0,88 V, zonder 500, 500 en 0,75 V.
+    pub fn set_clock_rate(&mut self, id: u32, hz: u32, skip_turbo: bool) -> Result<u32> {
+        let mut w = [id, hz, u32::from(skip_turbo)];
         self.one(tag::SET_CLOCK_RATE, &mut w)?;
         Ok(w[1])
     }

@@ -114,7 +114,7 @@ impl MboxKnob {
         let mut m = crate::MBOX.borrow_mut();
         let got = m
             .as_mut()?
-            .set_clock_rate(driver_vcmail::CLOCK_ARM, hz)
+            .set_clock_rate(driver_vcmail::CLOCK_ARM, hz, true)
             .ok()?;
         Some(Level {
             value: got / 1_000_000,
@@ -156,9 +156,9 @@ pub(crate) fn knob(cap_mhz: Option<u32>) -> Result<MboxKnob, Error> {
         .map_err(|_| Error::NoMaximum)?;
     let min = mb.min_clock_rate(driver_vcmail::CLOCK_ARM).ok();
     let plan = plan(max, min, cap_mhz)?;
-    // De firmware start de kern in turbo (core, V3D en de spanning hoog); die
-    // valt pas weg als de ARM-klok een keer zakt.
-    let _ = mb.set_clock_rate(driver_vcmail::CLOCK_ARM, plan.quiet_hz);
+    // De firmware start in turbo, en een vorige kern kan hem aan laten: het
+    // minimum zonder skip-turbo zet hem uit, `set` laat hem daarna uit.
+    let _ = mb.set_clock_rate(driver_vcmail::CLOCK_ARM, plan.quiet_hz, false);
     Ok(MboxKnob { plan })
 }
 

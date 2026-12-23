@@ -404,10 +404,13 @@ impl Mbox {
         Ok(w[1])
     }
 
-    /// Zet klok `id` op `hz` (skip-turbo = 0) en geeft de waarde die de
-    /// firmware werkelijk koos.
+    /// Zet klok `id` op `hz` en geeft de waarde die de firmware werkelijk
+    /// koos. Met skip-turbo = 1: zonder dat zet de firmware bij elke ARM-klok
+    /// boven `arm_freq_min` ook de rest van de chip op turbo. GEMETEN 23-12 op
+    /// de CM5 bij ARM 1500 MHz: core 910 in plaats van 500 MHz, V3D 1150 in
+    /// plaats van 500 MHz, en 0,88 V in plaats van 0,75 V.
     pub fn set_clock_rate(&mut self, id: u32, hz: u32) -> Result<u32> {
-        let mut w = [id, hz, 0];
+        let mut w = [id, hz, 1];
         self.one(tag::SET_CLOCK_RATE, &mut w)?;
         Ok(w[1])
     }

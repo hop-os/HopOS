@@ -155,9 +155,11 @@ pub(crate) fn knob(cap_mhz: Option<u32>) -> Result<MboxKnob, Error> {
         .max_clock_rate(driver_vcmail::CLOCK_ARM)
         .map_err(|_| Error::NoMaximum)?;
     let min = mb.min_clock_rate(driver_vcmail::CLOCK_ARM).ok();
-    Ok(MboxKnob {
-        plan: plan(max, min, cap_mhz)?,
-    })
+    let plan = plan(max, min, cap_mhz)?;
+    // De firmware start de kern in turbo (core, V3D en de spanning hoog); die
+    // valt pas weg als de ARM-klok een keer zakt.
+    let _ = mb.set_clock_rate(driver_vcmail::CLOCK_ARM, plan.quiet_hz);
+    Ok(MboxKnob { plan })
 }
 
 #[cfg(test)]

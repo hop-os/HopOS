@@ -11,10 +11,12 @@ maar per slot één tegelijk en in de volgorde van binnenkomst (alleen
 lezingen mogen naast elkaar, een lees verandert niets): de barrière begint
 dus pas als elke eerdere call van die app van het device terug is.
 Er loopt hoogstens één vastlegging tegelijk; schrijfs van andere apps
-lopen ernaast en gaan met de volgende mee. Bij wijzigingen voert hij de
-bestaande commit uit: dataflush, metadata in de andere plek (body vóór
-kop), metadataflush. Pas daarna bevestigt hij. Zonder
-wijzigingen doet hij nog steeds een deviceflush. Een fout bij flush of
+lopen ernaast en gaan met de volgende mee. Is de boom veranderd (een nieuw
+blok, een andere lengte, een naam), dan voert hij de bestaande commit uit:
+dataflush, metadata in de andere plek (body vóór kop), metadataflush. Pas
+daarna bevestigt hij. Is de boom gelijk gebleven, ook na een overschrijving op
+zijn plek, dan doet hij alleen de deviceflush (23-12: een app die zo'n 25 keer
+per seconde synct, schreef anders elke keer de hele boom). Een fout bij flush of
 metadatawrite is het ijzer dat faalt: de kern valt (`HOPOS_FATAL`) en de
 watchdog reset de node (docs/besluiten.md, hard falen); de app krijgt dan geen
 antwoord, en dus nooit een bevestiging die niet duurzaam is.

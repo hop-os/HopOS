@@ -612,10 +612,13 @@ impl<D: BlockIo> Fs<D> {
         }
         let end = pos + s.len as u64;
         let node = self.node_mut(n)?;
-        if end > node.size {
+        let grew = end > node.size;
+        if grew {
             node.size = end;
         }
-        self.dirty = true;
+        // Overschreven op zijn plek: de boom is gelijk gebleven, dus er valt
+        // niets vast te leggen; `sync` doet dan alleen de flush.
+        self.dirty |= grew || !s.mapped;
         Ok(s.len)
     }
 
@@ -1783,6 +1786,34 @@ mod tests {
                 .first()
                 .is_some_and(|r| r.start == run.physical && r.count >= run.count)
         );
+    }
+
+    /// Een sync na een overschrijving op zijn plek legt geen boom vast (alleen
+    /// de flush); groeien of een nieuw blok wel. Na stroomuitval staat alles er.
+    #[test]
+    fn sync_commits_the_tree_only_when_it_changed() {
+        let d = persist_disk();
+        let (f, _) = mount(&d, false);
+        on(path::truncate(&f, b"db", 1 << 20)).unwrap();
+        write(&f, b"db", 0, &pattern(8192, 1)).unwrap();
+        assert_eq!(on(sync(&f)), Ok(1));
+        let new = pattern(8192, 2);
+        write(&f, b"db", 0, &new).unwrap();
+        assert_eq!(on(sync(&f)), Ok(1), "overwritten in place");
+        write(&f, b"db", 500_000, b"nieuw blok").unwrap();
+        assert_eq!(on(sync(&f)), Ok(2), "a new block");
+        write(&f, b"db", 1 << 20, b"langer").unwrap();
+        assert_eq!(on(sync(&f)), Ok(3), "grown");
+        write(&f, b"db", 1 << 20, b"LANGER").unwrap();
+        assert_eq!(on(sync(&f)), Ok(3), "overwritten in place");
+        drop(f); // Stroom weg.
+        let (g, _) = mount(&d, false);
+        let mut buf = alloc::vec![0u8; 8192];
+        on(path::read(&g, b"db", 0, &mut buf)).unwrap();
+        assert_eq!(buf, new);
+        let mut end = [0u8; 6];
+        on(path::read(&g, b"db", 1 << 20, &mut end)).unwrap();
+        assert_eq!(&end, b"LANGER");
     }
 
     #[test]

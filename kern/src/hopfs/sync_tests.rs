@@ -91,7 +91,8 @@ fn barrier_survives_power_loss_in_place_overwrite_truncate_and_journal_remove() 
     assert_eq!(read(&fs, b"db"), b"first");
     assert_eq!(read(&fs, b"db-journal"), b"rollback");
     write(&fs, b"db", b"other");
-    assert_eq!(on(sync(&fs)).unwrap(), 2);
+    // Overschreven op zijn plek: de boom bleef gelijk, dus alleen de flush.
+    assert_eq!(on(sync(&fs)).unwrap(), 1);
     drop(fs);
     disk.crash();
     let fs = mount(&disk);

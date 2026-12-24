@@ -37,7 +37,9 @@ const BS: u64 = BLOCK_SIZE as u64;
 /// alle slots, niet alleen de dader).
 pub const MAX_NODES: usize = 1 << 20;
 /// Begrenst de fragmentatie-metadata, niet de bestandslengte.
-pub const MAX_INDEX_EXTENTS: usize = 1 << 18;
+pub const MAX_INDEX_EXTENTS: usize = 1 << 20;
+/// Hoeveel een groeiend bestand hooguit vooruit vastlegt (8 MiB, [`Fs::grow`]).
+const AHEAD: u32 = 2048;
 const META_MAGIC: &[u8; 8] = b"HOPFSv01";
 // De kop waaraan `fw::mbr` een schijf herkent die heel van hopfs is (blok 0
 // is dan een metablok, geen partitietabel): dezelfde bytes.
@@ -83,6 +85,9 @@ struct Node {
     children: Vec<(Vec<u8>, usize)>,
     extents: Vec<Extent>,
     size: u64,
+    /// Het stuk achter het einde dat voor dit bestand vrij blijft
+    /// ([`Fs::grow`]). Alleen in RAM: na een mount is het gewoon vrij.
+    ahead: Run,
 }
 
 impl Node {
@@ -92,6 +97,7 @@ impl Node {
             children: Vec::new(),
             extents: Vec::new(),
             size: 0,
+            ahead: Run { start: 0, count: 0 },
         }
     }
 
@@ -560,7 +566,7 @@ impl<D: BlockIo> Fs<D> {
                 u32::try_from(u64::from(avail).min(self.max_io_blocks).min(left / BS)).unwrap_or(1);
         }
         if !mapped {
-            (block, run) = self.alloc_run(run)?;
+            (block, run) = self.grow(n, bi, run)?;
             if self.index >= MAX_INDEX_EXTENTS && !self.joins(n, bi, block, run)? {
                 self.free_run(block, run)?;
                 return Err(Error::Full {
@@ -706,6 +712,7 @@ impl<D: BlockIo> Fs<D> {
                 try_push(&mut stack, c)?;
             }
             self.index -= node.extents.len();
+            self.free_run(node.ahead.start, node.ahead.count)?;
             for e in node.extents {
                 self.drop_run(e.physical, e.count)?;
             }
@@ -818,22 +825,61 @@ impl<D: BlockIo> Fs<D> {
         Ok(())
     }
 
-    /// Bump eerst, dan de vrije lijst; runs zo groot als een transfer.
-    fn alloc_run(&mut self, want: u32) -> Result<(u32, u32)> {
-        if self.next < self.max {
-            let count = want.min(self.max - self.next);
-            let start = self.next;
-            self.next += count;
-            return Ok((start, count));
+    /// Ruimte voor `want` blokken van node `n` vanaf `block`. Een bestand dat
+    /// aan zijn einde groeit, houdt het stuk erachter vrij, zo groot als het
+    /// zelf al is en hooguit [`AHEAD`]: bestanden die tegelijk groeien,
+    /// versnipperen elkaar dan niet. (24-12: de index van de M6 liep vol op
+    /// stukken van 0,3 MB.)
+    fn grow(&mut self, n: usize, block: u32, want: u32) -> Result<(u32, u32)> {
+        let node = self.node_mut(n)?;
+        let end = node.extents.last().map_or(0, |e| e.logical + e.count);
+        if block != end {
+            return self.alloc_run(want);
         }
-        if let Some(r) = self.free.first_mut() {
-            let (start, count) = (r.start, want.min(r.count));
-            r.start += count;
-            r.count -= count;
-            if r.count == 0 {
-                self.free.remove(0);
+        let mut run = node.ahead;
+        if run.count == 0 {
+            let (start, count) = self.alloc_run(want + end.min(AHEAD))?;
+            run = Run { start, count };
+        }
+        let count = want.min(run.count);
+        self.node_mut(n)?.ahead = Run {
+            start: run.start + count,
+            count: run.count - count,
+        };
+        Ok((run.start, count))
+    }
+
+    /// Bump eerst, dan het eerste vrije stuk waar `want` in past, dan het
+    /// grootste. Is er niets, dan komt terug wat de bestanden vooruit
+    /// vasthielden.
+    fn alloc_run(&mut self, want: u32) -> Result<(u32, u32)> {
+        for _ in 0..2 {
+            if self.next < self.max {
+                let count = want.min(self.max - self.next);
+                let start = self.next;
+                self.next += count;
+                return Ok((start, count));
             }
-            return Ok((start, count));
+            let fits = self.free.iter().position(|r| r.count >= want);
+            let largest =
+                || (0..self.free.len()).max_by_key(|i| self.free.get(*i).map(|r| r.count));
+            if let Some(i) = fits.or_else(largest)
+                && let Some(r) = self.free.get_mut(i)
+            {
+                let (start, count) = (r.start, want.min(r.count));
+                r.start += count;
+                r.count -= count;
+                if r.count == 0 {
+                    self.free.remove(i);
+                }
+                return Ok((start, count));
+            }
+            for i in 0..self.nodes.len() {
+                if let Some(n) = self.nodes.get_mut(i).and_then(Option::as_mut) {
+                    let a = core::mem::replace(&mut n.ahead, Run { start: 0, count: 0 });
+                    self.free_run(a.start, a.count)?;
+                }
+            }
         }
         Err(Error::DiskFull {
             blocks: u64::from(self.max),
@@ -1108,6 +1154,13 @@ impl<D: BlockIo> Fs<D> {
     #[cfg(test)]
     pub(crate) fn into_disk(self) -> D {
         self.disk
+    }
+
+    /// In hoeveel aaneengesloten stukken alle bestanden samen liggen: hooguit
+    /// [`MAX_INDEX_EXTENTS`].
+    #[must_use]
+    pub fn pieces(&self) -> usize {
+        self.index
     }
 
     /// De generatie van de laatst weggeschreven boom.
@@ -1666,6 +1719,32 @@ mod tests {
         for i in (1..32u8).step_by(2) {
             must_read(&f, &[b'f', i], &pattern(4096 * (1 + i as usize % 3), i));
         }
+    }
+
+    /// Bestanden die om de beurt groeien, liggen elk in weinig stukken; wat ze
+    /// vooruit vasthouden, is er weer als de schijf vol raakt of het bestand
+    /// weggaat.
+    #[test]
+    fn files_that_grow_together_stay_whole() {
+        let d = RamDisk::new(512, 48 << 20);
+        let f = vol(&d);
+        for i in 0..64u64 {
+            for p in [&b"/a"[..], b"/b", b"/c"] {
+                write(&f, p, i << 16, &pattern(1 << 16, i as u8)).unwrap();
+            }
+        }
+        assert!(f.borrow().pieces() <= 3 * 8, "{}", f.borrow().pieces());
+        let want: Vec<u8> = (0..64).flat_map(|i| pattern(1 << 16, i)).collect();
+        must_read(&f, b"/b", &want);
+        // De rest van de schijf is te vullen tot op het laatste blok.
+        let used: u64 = (3 * 64) << 16;
+        let mut at = 0u64;
+        while write(&f, b"/d", at, &pattern(BLOCK_SIZE, 1)).is_ok() {
+            at += BS;
+        }
+        assert_eq!(used + at, d.blocks() * 512);
+        f.borrow_mut().remove(b"/d", false).unwrap();
+        write(&f, b"/e", 0, &pattern(at as usize, 2)).unwrap();
     }
 
     #[test]

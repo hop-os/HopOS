@@ -248,8 +248,9 @@ pub(crate) fn start(
         Mounted::Fresh => (1, if stateless { "stateless" } else { "wiped" }),
     };
     println!(
-        "hopfs: mounted {} MiB ({what}) HOPOS_FS_UP fresh={fresh} generation={generation}",
-        (sectors * LBA_SIZE) >> 20
+        "hopfs: mounted {} MiB ({what}), files in {} pieces HOPOS_FS_UP fresh={fresh} generation={generation}",
+        (sectors * LBA_SIZE) >> 20,
+        fs.pieces()
     );
     let actor = async move {
         let mut a = FsActor::new(fs, &crate::SERVICERS, crate::KernConsole);

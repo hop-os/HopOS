@@ -40,6 +40,9 @@ pub const MAX_NODES: usize = 1 << 20;
 pub const MAX_INDEX_EXTENTS: usize = 1 << 20;
 /// Hoeveel een groeiend bestand hooguit vooruit vastlegt (8 MiB, [`Fs::grow`]).
 const AHEAD: u32 = 2048;
+/// Een gat tot zo groot (64 KiB) achter het einde van een bestand wordt met
+/// nullen geschreven in plaats van opengelaten ([`write`]).
+const FILL: u32 = 16;
 const META_MAGIC: &[u8; 8] = b"HOPFSv01";
 // De kop waaraan `fw::mbr` een schijf herkent die heel van hopfs is (blok 0
 // is dan een metablok, geen partitietabel): dezelfde bytes.
@@ -825,6 +828,16 @@ impl<D: BlockIo> Fs<D> {
         Ok(())
     }
 
+    /// Waar een schrijf op `off` begint: aan het einde van node `n` als hij
+    /// daar een klein gat achter zou laten ([`FILL`]), anders op `off`.
+    fn fill_from(&self, n: usize, off: u64) -> Result<u64> {
+        let end = self.node(n)?.extents.last();
+        let end = end.map_or(0, |e| u64::from(e.logical) + u64::from(e.count));
+        let gap = (off / BS).checked_sub(end);
+        let small = gap.is_some_and(|g| g > 0 && g <= u64::from(FILL));
+        Ok(if small { end * BS } else { off })
+    }
+
     /// Ruimte voor `want` blokken van node `n` vanaf `block`. Een bestand dat
     /// aan zijn einde groeit, houdt het stuk erachter vrij, zo groot als het
     /// zelf al is en hooguit [`AHEAD`]: bestanden die tegelijk groeien,
@@ -833,7 +846,7 @@ impl<D: BlockIo> Fs<D> {
     fn grow(&mut self, n: usize, block: u32, want: u32) -> Result<(u32, u32)> {
         let node = self.node_mut(n)?;
         let end = node.extents.last().map_or(0, |e| e.logical + e.count);
-        if block != end {
+        if block < end {
             return self.alloc_run(want);
         }
         let mut run = node.ahead;
@@ -975,9 +988,19 @@ pub async fn read<D: BlockIo + Copy>(
 /// nooit zichtbaar wordt. Eén schrijver per bestand tegelijk: dat bewaakt
 /// de aanroeper (twee verse runs voor hetzelfde blok zouden allebei gemapt
 /// willen worden).
+///
+/// Een klein gat achter het einde krijgt eerst nullen: een database schrijft
+/// blokken van 64 KiB waarvan de staart open blijft, en elk gat was een
+/// stuk meer in de index (24-12, 9 GB: 30.940 stukken, zo 3.373).
 pub async fn write<D: BlockIo + Copy>(t: &Tree<D>, n: usize, off: u64, data: &[u8]) -> Result {
     let mut disk = t.borrow().disk();
     let mut tmp = [0u8; BLOCK_SIZE];
+    let mut at = t.borrow().fill_from(n, off)?;
+    while at < off / BS * BS {
+        let step = t.borrow_mut().write_step(n, at, BLOCK_SIZE)?;
+        let res = write_step_io(&mut disk, &step, &[0u8; BLOCK_SIZE], &mut tmp).await;
+        at += t.borrow_mut().write_landed(n, &step, at, res)? as u64;
+    }
     let mut done = 0usize;
     while done < data.len() {
         let pos = off + done as u64;
@@ -1721,23 +1744,28 @@ mod tests {
         }
     }
 
-    /// Bestanden die om de beurt groeien, liggen elk in weinig stukken; wat ze
-    /// vooruit vasthouden, is er weer als de schijf vol raakt of het bestand
-    /// weggaat.
+    /// Bestanden die om de beurt groeien met blokken waarvan de staart open
+    /// blijft (de container van een database), liggen elk in weinig stukken;
+    /// wat ze vooruit vasthouden, is er weer als de schijf vol raakt.
     #[test]
     fn files_that_grow_together_stay_whole() {
         let d = RamDisk::new(512, 48 << 20);
         let f = vol(&d);
+        let part = |i: u64| pattern(55_000, i as u8);
         for i in 0..64u64 {
             for p in [&b"/a"[..], b"/b", b"/c"] {
-                write(&f, p, i << 16, &pattern(1 << 16, i as u8)).unwrap();
+                write(&f, p, i << 16, &part(i)).unwrap();
             }
         }
         assert!(f.borrow().pieces() <= 3 * 8, "{}", f.borrow().pieces());
-        let want: Vec<u8> = (0..64).flat_map(|i| pattern(1 << 16, i)).collect();
+        let mut want: Vec<u8> = Vec::new();
+        for i in 0..64u64 {
+            want.resize((i as usize) << 16, 0);
+            want.extend(part(i));
+        }
         must_read(&f, b"/b", &want);
         // De rest van de schijf is te vullen tot op het laatste blok.
-        let used: u64 = (3 * 64) << 16;
+        let used = 3 * ((63u64 << 16) + 55_000).next_multiple_of(BS);
         let mut at = 0u64;
         while write(&f, b"/d", at, &pattern(BLOCK_SIZE, 1)).is_ok() {
             at += BS;
@@ -1752,10 +1780,10 @@ mod tests {
         let d = RamDisk::new(4096, 1 << 20);
         let f = vol(&d);
         write(&f, b"h", 0, &[1; 4096]).unwrap();
-        write(&f, b"h", 2 * 4096, &[3; 4096]).unwrap();
-        write(&f, b"h", 4096, &[2; 4096]).unwrap();
+        write(&f, b"h", 40 * 4096, &[3; 4096]).unwrap();
+        write(&f, b"h", 20 * 4096, &[2; 4096]).unwrap();
         let n = f.borrow_mut().walk(&split(b"h").unwrap(), false).unwrap();
-        // Bump-allocatie: fysiek 0, 1, 2 voor logisch 0, 2, 1: geen buren.
+        // Gaten groter dan `FILL` blijven open: drie losse blokken.
         assert_eq!(f.borrow().node(n).unwrap().extents.len(), 3);
         assert_eq!(f.borrow().index, 3);
         // Aansluitend schrijven smelt samen tot één extent.
@@ -1764,9 +1792,11 @@ mod tests {
         let m = f.borrow_mut().walk(&split(b"m").unwrap(), false).unwrap();
         assert_eq!(f.borrow().node(m).unwrap().extents.len(), 1);
         assert_eq!(f.borrow().index, 4);
-        let mut got = [0u8; 3 * 4096];
-        on(path::read(&f, b"h", 0, &mut got)).unwrap();
-        assert!(got[..4096].iter().all(|b| *b == 1) && got[8192..].iter().all(|b| *b == 3));
+        let mut want = vec![0u8; 41 * 4096];
+        for (block, b) in [(0, 1), (20, 2), (40, 3)] {
+            want[block * 4096..][..4096].fill(b);
+        }
+        must_read(&f, b"h", &want);
     }
 
     fn persist_disk() -> RamDisk {

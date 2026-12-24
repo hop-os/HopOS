@@ -354,6 +354,13 @@ bestand in één call: alles in één batch op de wachtrij van het device, één
 antwoord met per lees de uitkomst ([apps.md](apps.md), "Veel kleine
 lezingen").
 
+Elk aaneengesloten stuk van een bestand is een ingang in de boom, hooguit
+1.048.576 voor de hele schijf; de mountregel zegt hoeveel het er zijn. Een
+groeiend bestand houdt daarom het stuk erachter vrij (zo groot als het zelf
+is, hooguit 8 MiB) en een gat tot 64 KiB achter zijn einde krijgt nullen.
+Gemeten op de CM5 (24-12, 9 GB aan databases uit S3): 30.940 stukken zonder,
+3.373 met.
+
 Paden: een volume uit de jobspec (`/data` → `/volumes/demo`) wint op
 langste prefix, anders `/.tasks/slot<N>`. Die root wist de actor lui, bij
 de eerste bestandscall van een nieuwe levensduur (`prepare` in

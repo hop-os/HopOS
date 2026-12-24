@@ -101,14 +101,9 @@ rpi5 | cm5)
 	fi
 	PRE="os_check=0
 device_tree_address=0x0f000000"
-	POST="# De stil-vloer van het klokbeleid (board/raspi/src/clock.rs vraagt het
-# minimum op en volgt): zonder deze regel klemt de Pi 5-firmware de vloer op
-# 1500 MHz (Go, gemeten 11-07), gelijk aan arm_freq hieronder, en dan is er
-# niets te draaien (HOPOS_CLOCK_NONE, \"one ARM clock\").
-arm_freq_min=800
-# Thermische cap voor fanloos bedrijf (arm_freq is het max; arm_freq_max
+	POST="# Thermische cap voor fanloos bedrijf (arm_freq is het max; arm_freq_max
 # bestaat niet, gemeten 11-07). 2400 MHz liep zonder fan binnen minuten naar
-# 84 C; het klokbeleid volgt dit maximum vanzelf.
+# 84 C. De kern zet de klok hier vast op (board/raspi/src/clock.rs).
 arm_freq=1500
 # De externe PCIe x1 (pcie1) aan in de DTB: de kern raakt die poort alleen
 # aan als zijn node aan staat (board/rpi5/src/nvme.rs), en neemt een NVMe

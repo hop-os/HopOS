@@ -15,8 +15,8 @@
 //! `board::ClockKnob`): de O6N meet via de SCP (SCMI) en heeft een knop
 //! (`_CPC`), de Altra meet via de SMpro (PCC) en laat de klok aan de
 //! firmware, de Mac mini meet één keer bij de boot (de SMC) en bewaakt zijn
-//! p-states, de Pi's meten en klokken via de VideoCore-mailbox
-//! (`board_raspi::clock`), de Radxa meet met de TSADC van de SoC
+//! p-states, de Pi's meten via de VideoCore-mailbox en houden één vaste
+//! klok (`board_raspi::clock`), de Radxa meet met de TSADC van de SoC
 //! (`board_rk3566::tsadc`) en klokt via SCMI met vdd_cpu over I2C
 //! (`board_rk3566::clock`), de LicheeRV meet met de TEMPSEN van de SoC
 //! (`board_licheerv::temp`), de rest meet (nog) niets. Het beleid is voor

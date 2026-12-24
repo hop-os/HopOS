@@ -1,7 +1,7 @@
 //! Het gedeelde Pi-deel (BCM2711 = Pi 4, BCM2712 = Pi 5): de DTB-boot, de
 //! geheugenkaart uit de DTB, het plan, de cmdline-config, de
 //! VideoCore-mailbox, de GIC-400, de RNG200 als bron van de DRBG, de
-//! PM-watchdog, de klokknop via de mailbox en de [`Board`]-implementatie.
+//! PM-watchdog, de vaste ARM-klok via de mailbox en de [`Board`]-implementatie.
 //!
 //! De specificatie is `OLD/metal/board/raspi` en de `hop`-helften van
 //! `rpi4` en `rpi5`. Wat per SoC verschilt (de adressen, de
@@ -26,8 +26,8 @@
 
 pub mod arch;
 pub mod cfg;
-// De klokknop van het klokbeleid: de ARM-klok via de mailbox (clock.rs).
-pub mod clock;
+// De vaste ARM-klok via de mailbox (clock.rs).
+mod clock;
 pub mod map;
 // De RNG200 als entropiebron van de kern (rng.rs).
 pub mod rng;
@@ -395,17 +395,13 @@ impl<S: Soc> board::Thermal for Raspi<S> {
     }
 }
 
-/// De ARM-klok via de mailbox (`clock`, Go `StartDVFS`).
+/// Geen knop: één vaste ARM-klok, gezet bij de boot (`clock`).
 impl<S: Soc> board::ClockKnob for Raspi<S> {
-    type Knob = clock::MboxKnob;
-    type KnobError = clock::Error;
+    type Knob = board::NoKnob;
+    type KnobError = core::convert::Infallible;
 
-    const HAS_KNOB: bool = true;
-
-    /// Een reden als er niets te draaien valt (geen mailbox, of de firmware
-    /// laat één klok over).
-    fn clock_knob(&self, mhz: Option<u32>) -> Option<Result<clock::MboxKnob, clock::Error>> {
-        Some(clock::knob(mhz))
+    fn no_knob(&self, _exec: &'static executor::Executor) {
+        clock::start();
     }
 }
 

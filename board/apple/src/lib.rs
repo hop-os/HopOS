@@ -272,7 +272,7 @@ impl board::Thermal for Apple {
 
 /// De klokknop: de p-state per cluster, zoals Linux hem zet
 /// ([`clock::PstateKnob`]); het beleid van de kern (`hopos.clock`,
-/// `hopos.mhz`) draait hem op en neer, zoals op de Pi's.
+/// `hopos.mhz`) draait hem op en neer.
 impl board::ClockKnob for Apple {
     type Knob = clock::PstateKnob;
     type KnobError = clock::Error;

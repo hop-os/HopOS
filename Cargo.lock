@@ -208,7 +208,6 @@ dependencies = [
  "bounded",
  "cpu",
  "dev",
- "driver-dvfs",
  "driver-fb",
  "driver-gicv2",
  "driver-pl011",

@@ -28,7 +28,7 @@ per stap wat de console moet tonen en wat een afwijking betekent.
 | Broadcom-STB PCIe-RC (Pi 5: pcie2 naar de RP1 en pcie1 naar de NVMe; en de BCM2711-variant) | `driver/brcmpcie` | 13 host-tests: window-codering, setup (UBUS, PLL, burst, VDM), het plan van pcie1 (FIFO-QoS, geen VDM), de stand "safe" na de training, parkeren, BCM2711-reset, link-fout, endpoint en BAR's, RESCAL |
 | RNG200 (BCM2711 0xFE10_4000, BCM2712 0x10_7D20_8000): de warm-up van iproc-rng200, de continue toets, de NIST/lockout-herstart van Linux; zaait de DRBG van de kern (`cpu::drbg`, `trng::Kind::Soc`) in `discover`, alleen als de DTB-node `brcm,bcm2711-rng200` aan staat | `driver/rng200`, `board/raspi/src/rng.rs` | 6 host-tests op een nep-blok met FIFO (start-volgorde, warm-up-grens, afwezig blok, vastgelopen bron, gezondheid, lege buffer); QEMU: de node ontbreekt, het blok wordt niet aangeraakt |
 | PM-watchdog (BCM2711 0xFE10_0000, BCM2712 0x10_7D20_0000): 12 s in tikken van 1/65536 s, eerst FULL_RESET en dan de proef dat de teller loopt (op ijzer telt hij pas ná FULL_RESET, Pi 5 30-09); geen knop om hem uit te zetten (O2 van 01-11) | `board/raspi/src/watchdog.rs`, `hopos/src/watchdog.rs` | 4 host-tests op een nep-PM-blok (tikken, een teller die na FULL_RESET stilstaat wordt weer gestopt en niet gewapend, lopende teller gewapend met behoud van RSTC-bits, erfenis van een flip zonder proef); QEMU: FULL_RESET reset daar meteen, dus de proef eindigt met die reset |
-| Klokknop: de ARM-klok via de mailbox (vol = firmware-max of `hopos.mhz`, stil = 600 MHz of het firmware-minimum) onder `driver_dvfs::run`, met dezelfde slot-tellers als de O6N | `board/raspi/src/clock.rs`, `hopos/src/telemetry.rs` | 3 host-tests op de standen (vloer, cap, één klok); QEMU: 700/700 MHz, één klok, geen knop |
+| Klok: de ARM-klok vast op `arm_freq`, turbo van de rest van de chip uit, één keer bij de boot via de mailbox | `board/raspi/src/clock.rs` | CM5, 24-12 |
 | Linkscript: raw image op 0x80000, de ingang vooraan | `hopos/link-raspi.ld` | de builds, `_pi_start == 0x80000` als link-assertie |
 | Kaart | `image/rpi4.sh`, `image/rpi5.sh` | leveren `kernel8.img` / `hop-agent5.img` en het kaart-image |
 | QEMU-rook | `tools/qemu-rpi4-test.sh` | groen tot de reset van de PM-watchdog: P2, bunny, DTB, kaart, mailbox, staging, RNG200 niet aangeraakt (`HOPOS_RNG_INSECURE`), en dan de reset als verwacht (de kern wapent meteen na `discover`, QEMU reset bij FULL_RESET meteen, `-no-reboot` stopt QEMU; één P2, geen `HOPOS_BOOT`). De GIC-400, de kooi, de zelftest van de OS-core en de tikken ziet QEMU raspi4b sinds 01-11 niet meer (O2: geen knop om de watchdog uit te zetten); dat is ijzerwerk |
@@ -173,19 +173,10 @@ Per stap: wat er moet staan, en wat het betekent als het er niet staat.
     warm-up` (noteer: Pi 4 of Pi 5), `two equal words in a row` of
     `RNG_INT_STATUS ...` (de bron is stuk). Een `HOPOS_EXCEPTION` met FAR
     0x107d208000 of 0xfe104000: het adres klopt niet met de DTB.
-19. **Klok** (na `irq: GIC-400`): `dvfs: ARM via the mailbox, full 1500
-    MHz, quiet 800 MHz (firmware min/max 800/1500), policy Auto, cap 0,
-    ... HOPOS_CLOCK_UP`, daarna `dvfs: -> 1500 MHz (full, boot)
-    HOPOS_CLOCK_EDGE`, na 30 s zonder last `dvfs: -> 800 MHz (quiet, idle
-    30s) HOPOS_CLOCK_EDGE`, en elke 10 s `dvfs: clock ... temp ... HOPOS_CLOCK`.
-    De getallen volgen config.txt (`image/rpi5.sh` zet `arm_freq=1500` en
-    sinds 30-09 `arm_freq_min=800`). `the firmware leaves one ARM clock,
-    1500 MHz ... HOPOS_CLOCK_NONE`: de kaart draagt een config.txt zonder
-    `arm_freq_min`; zet de regel erbij of flash opnieuw. Meldt de
-    firmware bij een flank een ander getal dan gevraagd, dan staat dat
-    getal in de flankregel (de firmware klemt, de knop liegt niet).
-    `hopos.clock=max|quiet|firmware` en `hopos.mhz=N` in cmdline.txt
-    werken zoals op de O6N.
+19. **Klok** (na `irq: GIC-400`): `clock: ARM fixed at 1500 MHz, turbo off
+    HOPOS_ARM_FIXED`. Het getal is `arm_freq` uit config.txt
+    (`image/raspi.sh`). Er is geen klokbeleid op de Pi's: `hopos.clock` en
+    `hopos.mhz` doen hier niets.
 20. **Watchdog** (na de zelftest): `watchdog: hardware reset armed (BCM PM
     watchdog at 0x107d200000, 12.0 s (786432 ticks of 1/65536 s)) - boot
     guard: blind pets until the node proves liveness HOPOS_WD_ARMED`, na
@@ -705,7 +696,7 @@ gefikst en op de host en QEMU getoetst, nog niet op ijzer:
   `ALLES.md` (Overal).
 - **NVMe (Pi 5 pcie1) en de CM5**: gebouwd op 17-12, op de host bewezen,
   niet op ijzer ("De NVMe op pcie1", "De CM5").
-- `arm_freq=1500` is de thermische cap op de Pi 5; het klokbeleid volgt hem.
+- `arm_freq=1500` is de thermische cap op de Pi 5; de kern zet de klok erop vast.
 - **QEMU `raspi4b`** heeft geen GENET en geen PSCI; `tools/qemu-rpi4-test.sh`
   bewijst de boot tot de tik en de overgang van de OS-core met de kick naar
   zichzelf, niet het net, een app-core of een kick van een andere core.
